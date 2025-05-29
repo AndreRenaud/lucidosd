@@ -1,10 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
-
-// Custom window class that cannot accept focus
-@interface NonFocusableWindow : NSWindow
-@end
+#import "AppDelegate.h"
 
 @implementation NonFocusableWindow
 
@@ -16,15 +13,6 @@
   return NO;
 }
 
-@end
-
-@interface AppDelegate : NSObject <NSApplicationDelegate>
-@property(strong) NonFocusableWindow *window;
-@property(strong) NSView *contentView;
-@property(strong) NSString *currentText;
-@property(assign) double fontSize;
-@property(strong) NSFont *monospaceFont;
-@property(assign) CGFloat padding;
 @end
 
 @implementation AppDelegate
@@ -192,17 +180,3 @@
 }
 
 @end
-
-int main(int argc, const char *argv[]) {
-  @autoreleasepool {
-    NSApplication *app = [NSApplication sharedApplication];
-
-    AppDelegate *delegate = [[AppDelegate alloc] init];
-    [app setDelegate:delegate];
-
-    [app setActivationPolicy:NSApplicationActivationPolicyRegular];
-    [app run];
-  }
-
-  return 0;
-}
