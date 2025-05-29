@@ -27,12 +27,6 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size);
 // All lucidosd functions will return an error after this call.
 int lucidosd_cleanup(void);
 
-// lucidosd_process_events processes UI events for the specified duration
-// This function should be called to make the OSD window visible and responsive
-// @param duration_seconds How long to process events (0 = return immediately)
-// @return 0 on success, negative value on error
-int lucidosd_process_events(double duration_seconds);
-
 // lucidosd_text displays a message on the screen at the specified position and font.
 // @param message The message to display.
 // @param pos The position on the screen where the message will be displayed.

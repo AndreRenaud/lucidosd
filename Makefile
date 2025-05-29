@@ -16,6 +16,9 @@ format:
 	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS)
 
 clean:
-	rm -f example *.o
+	rm -f example test_auto_events *.o
+
+test_auto_events: lucidosd_cocoa.o test_auto_events.o
+	clang -o $@ lucidosd_cocoa.o test_auto_events.o -framework Cocoa -framework QuartzCore -framework CoreText
 
 .PHONY: clean format

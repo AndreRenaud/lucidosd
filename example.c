@@ -23,7 +23,7 @@ int main(int argc, const char *argv[]) {
   }
 
   // Process events to show the window for 3 seconds
-  lucidosd_process_events(3.0);
+  sleep(3);
 
   result = lucidosd_text("NEW VALUE", OSD_TOP_CENTER, 0);
   if (result != 0) {
@@ -33,7 +33,7 @@ int main(int argc, const char *argv[]) {
   }
 
   // Keep showing for 3 more seconds
-  lucidosd_process_events(3.0);
+  sleep(3);
 
   // Cleanup
   printf("Cleaning up...\n");

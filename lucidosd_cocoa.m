@@ -132,10 +132,11 @@ static LucidOSDAppDelegate *g_appDelegate = nil;
   NSRect windowRect = NSMakeRect(100, 100, 100, 100);
   NSUInteger windowStyle = NSWindowStyleMaskBorderless;
 
-  self.window = [[NonFocusableWindow alloc] initWithContentRect:windowRect
-                                                      styleMask:windowStyle
-                                                        backing:NSBackingStoreBuffered
-                                                          defer:NO];
+  self.window =
+      [[NonFocusableWindow alloc] initWithContentRect:windowRect
+                                            styleMask:windowStyle
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
 
   // Make the window background transparent
   [self.window setBackgroundColor:[NSColor clearColor]];
@@ -163,6 +164,32 @@ static LucidOSDAppDelegate *g_appDelegate = nil;
 }
 
 @end
+
+static int lucidosd_process_events(void) {
+  if (!g_appDelegate) {
+    return -1; // AppDelegate not initialized
+  }
+
+  NSApplication *app = [NSApplication sharedApplication];
+
+  // Ensure the app is launched
+  [app finishLaunching];
+
+  while (1) {
+    // Process events immediately and return
+    NSEvent *event = [app nextEventMatchingMask:NSEventMaskAny
+                                      untilDate:[NSDate distantPast]
+                                         inMode:NSDefaultRunLoopMode
+                                        dequeue:YES];
+    if (event) {
+      [app sendEvent:event];
+    } else {
+      break; // No more events to process
+    }
+  }
+
+  return 0; // Success
+}
 
 // C API Functions
 int lucidosd_init(uint32_t color, const char *font_name, double font_size) {
@@ -236,10 +263,18 @@ int lucidosd_text(const char *message, lucidosd_position_t pos,
     return -3; // Failed to convert string
   }
 
-  // Call settext on the main thread
-  dispatch_async(dispatch_get_main_queue(), ^{
+  // Check if we're already on the main thread
+  if ([NSThread isMainThread]) {
+    // We're on the main thread, call settext directly
     [g_appDelegate settext:nsMessage];
-  });
+  } else {
+    // We're on a background thread, dispatch to main thread
+    dispatch_sync(dispatch_get_main_queue(), ^{
+      [g_appDelegate settext:nsMessage];
+    });
+  }
+
+  lucidosd_process_events();
 
   return 0; // Success
 }
@@ -265,42 +300,5 @@ int lucidosd_cleanup(void) {
   // Release the AppDelegate instance
   g_appDelegate = nil;
 
-  return 0; // Success
-}
-
-int lucidosd_process_events(double duration_seconds) {
-  if (!g_appDelegate) {
-    return -1; // AppDelegate not initialized
-  }
-
-  NSApplication *app = [NSApplication sharedApplication];
-
-  // Ensure the app is launched
-  [app finishLaunching];
-
-  if (duration_seconds <= 0) {
-    // Process events immediately and return
-    NSEvent *event = [app nextEventMatchingMask:NSEventMaskAny
-                                      untilDate:[NSDate distantPast]
-                                         inMode:NSDefaultRunLoopMode
-                                        dequeue:YES];
-    if (event) {
-      [app sendEvent:event];
-    }
-    return 0;
-  }
-
-  // Process events for the specified duration
-  NSDate *endTime = [NSDate dateWithTimeIntervalSinceNow:duration_seconds];
-  do {
-    NSEvent *event =
-        [app nextEventMatchingMask:NSEventMaskAny
-                         untilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]
-                            inMode:NSDefaultRunLoopMode
-                           dequeue:YES];
-    if (event) {
-      [app sendEvent:event];
-    }
-  } while ([endTime timeIntervalSinceNow] > 0);
   return 0; // Success
 }
