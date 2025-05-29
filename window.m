@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 
 // Custom window class that cannot accept focus
@@ -24,11 +25,28 @@
 @implementation AppDelegate
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-  // Create a square window for the circular shape
-  CGFloat size = 400;
-  NSRect windowRect = NSMakeRect(100, 100, size, size);
-  NSUInteger windowStyle =
-      NSWindowStyleMaskBorderless; // No title bar for clean circular look
+  // Set up text properties first to calculate window size
+  NSString *text = @"Volume 50%";
+  double fontSize = 56.0;
+
+  // Set monospace font
+  NSFont *monospaceFont = [NSFont fontWithName:@"Monaco" size:fontSize];
+  if (!monospaceFont) {
+    monospaceFont = [NSFont monospacedSystemFontOfSize:fontSize
+                                                weight:NSFontWeightRegular];
+  }
+
+  // Calculate text size
+  NSDictionary *attributes = @{NSFontAttributeName : monospaceFont};
+  NSSize textSize = [text sizeWithAttributes:attributes];
+
+  // Add padding around text
+  CGFloat padding = 20;
+  CGFloat windowWidth = textSize.width + (padding * 2);
+  CGFloat windowHeight = textSize.height + (padding * 2);
+
+  NSRect windowRect = NSMakeRect(100, 100, windowWidth, windowHeight);
+  NSUInteger windowStyle = NSWindowStyleMaskBorderless;
 
   self.window =
       [[NonFocusableWindow alloc] initWithContentRect:windowRect
@@ -46,49 +64,80 @@
   [self.window setLevel:NSFloatingWindowLevel];
   [self.window setIgnoresMouseEvents:YES];
 
-  // Create a circular mask
-  NSBezierPath *circlePath =
-      [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(0, 0, size, size)];
-
-  // Create a custom content view with circular clipping
-  NSView *contentView =
-      [[NSView alloc] initWithFrame:NSMakeRect(0, 0, size, size)];
+  // Create a content view
+  NSView *contentView = [[NSView alloc]
+      initWithFrame:NSMakeRect(0, 0, windowWidth, windowHeight)];
   [contentView setWantsLayer:YES];
 
-  // Set a background color for the circular area
+  // Set a background color - this will show through the text-shaped mask
   contentView.layer.backgroundColor = [[NSColor greenColor] CGColor];
 
-  // Add text label with monospace font BEFORE applying the mask
-  NSTextField *textField =
-      [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, size, size)];
-  [textField setStringValue:@"Volume 50%"];
-  [textField setBezeled:NO];
-  [textField setDrawsBackground:NO];
-  [textField setEditable:NO];
-  [textField setSelectable:NO];
-  [textField setAlignment:NSTextAlignmentCenter];
-  [textField setTextColor:[NSColor whiteColor]];
-  [textField setWantsLayer:YES]; // Ensure text field has a layer
+  // Create text-shaped mask using Core Text
+  CAShapeLayer *textMask = [CAShapeLayer layer];
 
-  double fontSize = 56.0;
+  // Create attributed string
+  NSAttributedString *attributedString =
+      [[NSAttributedString alloc] initWithString:text attributes:attributes];
 
-  // Set monospace font
-  NSFont *monospaceFont = [NSFont fontWithName:@"Monaco" size:fontSize];
-  if (!monospaceFont) {
-    monospaceFont = [NSFont monospacedSystemFontOfSize:fontSize
-                                                weight:NSFontWeightRegular];
+  // Create text path
+  CGMutablePathRef textPath = CGPathCreateMutable();
+  CTFramesetterRef framesetter = CTFramesetterCreateWithAttributedString(
+      (__bridge CFAttributedStringRef)attributedString);
+
+  // Create a path for the text frame
+  CGRect textRect =
+      CGRectMake(padding, padding, textSize.width, textSize.height);
+  CGPathRef framePath = CGPathCreateWithRect(textRect, NULL);
+  CTFrameRef frame =
+      CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), framePath, NULL);
+
+  CFArrayRef lines = CTFrameGetLines(frame);
+  CGPoint lineOrigins[CFArrayGetCount(lines)];
+  CTFrameGetLineOrigins(frame, CFRangeMake(0, 0), lineOrigins);
+
+  for (CFIndex i = 0; i < CFArrayGetCount(lines); i++) {
+    CTLineRef line = CFArrayGetValueAtIndex(lines, i);
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+
+    for (CFIndex j = 0; j < CFArrayGetCount(runs); j++) {
+      CTRunRef run = CFArrayGetValueAtIndex(runs, j);
+      CTFontRef font =
+          CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+
+      CFIndex glyphCount = CTRunGetGlyphCount(run);
+      CGGlyph glyphs[glyphCount];
+      CGPoint positions[glyphCount];
+
+      CTRunGetGlyphs(run, CFRangeMake(0, 0), glyphs);
+      CTRunGetPositions(run, CFRangeMake(0, 0), positions);
+
+      for (CFIndex k = 0; k < glyphCount; k++) {
+        CGPathRef glyphPath = CTFontCreatePathForGlyph(font, glyphs[k], NULL);
+        if (glyphPath) {
+          // Adjust Y coordinate to account for padding and proper text
+          // positioning
+          CGFloat adjustedY = padding + (textSize.height - fontSize) +
+                              lineOrigins[i].y + positions[k].y;
+          CGPoint glyphPosition = CGPointMake(
+              lineOrigins[i].x + positions[k].x + padding, adjustedY);
+          CGAffineTransform transform = CGAffineTransformMakeTranslation(
+              glyphPosition.x, glyphPosition.y);
+          CGPathAddPath(textPath, &transform, glyphPath);
+          CGPathRelease(glyphPath);
+        }
+      }
+    }
   }
-  [textField setFont:monospaceFont];
 
-  // Center the text vertically - use a simpler approach
-  [textField
-      setFrame:NSMakeRect(50, (size / 2) - fontSize / 2, size - 100, fontSize)];
+  // No need for additional flipping since we handled it in the loop
+  textMask.path = textPath;
+  contentView.layer.mask = textMask;
 
-  [contentView addSubview:textField];
-
-  // Apply circular mask AFTER adding the text
-  contentView.layer.mask = [CAShapeLayer layer];
-  ((CAShapeLayer *)contentView.layer.mask).path = [circlePath CGPath];
+  // Cleanup
+  CGPathRelease(textPath);
+  CGPathRelease(framePath);
+  CFRelease(frame);
+  CFRelease(framesetter);
 
   [self.window setContentView:contentView];
   [self.window setTitle:@"Circular Window"];
