@@ -40,6 +40,7 @@
   [self.window setBackgroundColor:[NSColor clearColor]];
   [self.window setOpaque:NO];
   [self.window setHasShadow:YES];
+  [self.window setAlphaValue:0.5]; // 50% transparency
 
   // Make window non-focusable and click-through
   [self.window setLevel:NSFloatingWindowLevel];
