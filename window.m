@@ -20,62 +20,51 @@
 
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @property(strong) NonFocusableWindow *window;
+@property(strong) NSView *contentView;
+@property(strong) NSString *currentText;
+@property(assign) double fontSize;
+@property(strong) NSFont *monospaceFont;
+@property(assign) CGFloat padding;
 @end
 
 @implementation AppDelegate
 
-- (void)applicationDidFinishLaunching:(NSNotification *)notification {
-  // Set up text properties first to calculate window size
-  NSString *text = @"Volume 50%";
-  double fontSize = 56.0;
+- (void)settext:(NSString *)newText {
+  self.currentText = newText;
 
-  // Set monospace font
-  NSFont *monospaceFont = [NSFont fontWithName:@"Monaco" size:fontSize];
-  if (!monospaceFont) {
-    monospaceFont = [NSFont monospacedSystemFontOfSize:fontSize
-                                                weight:NSFontWeightRegular];
-  }
+  // Calculate new text size
+  NSDictionary *attributes = @{NSFontAttributeName : self.monospaceFont};
+  NSSize textSize = [newText sizeWithAttributes:attributes];
 
-  // Calculate text size
-  NSDictionary *attributes = @{NSFontAttributeName : monospaceFont};
-  NSSize textSize = [text sizeWithAttributes:attributes];
+  // Calculate new window size
+  CGFloat windowWidth = textSize.width + (self.padding * 2);
+  CGFloat windowHeight = textSize.height + (self.padding * 2);
 
-  // Add padding around text
-  CGFloat padding = 20;
-  CGFloat windowWidth = textSize.width + (padding * 2);
-  CGFloat windowHeight = textSize.height + (padding * 2);
+  // Resize the window
+  NSRect newWindowRect =
+      NSMakeRect(self.window.frame.origin.x, self.window.frame.origin.y,
+                 windowWidth, windowHeight);
+  [self.window setFrame:newWindowRect display:YES];
 
-  NSRect windowRect = NSMakeRect(100, 100, windowWidth, windowHeight);
-  NSUInteger windowStyle = NSWindowStyleMaskBorderless;
+  // Resize content view
+  [self.contentView setFrame:NSMakeRect(0, 0, windowWidth, windowHeight)];
 
-  self.window =
-      [[NonFocusableWindow alloc] initWithContentRect:windowRect
-                                            styleMask:windowStyle
-                                              backing:NSBackingStoreBuffered
-                                                defer:NO];
+  // Create new text-shaped mask
+  [self updateTextMask:newText
+              withSize:textSize
+           windowWidth:windowWidth
+          windowHeight:windowHeight];
+}
 
-  // Make the window background transparent
-  [self.window setBackgroundColor:[NSColor clearColor]];
-  [self.window setOpaque:NO];
-  [self.window setHasShadow:YES];
-  [self.window setAlphaValue:0.5]; // 50% transparency
-
-  // Make window non-focusable and click-through
-  [self.window setLevel:NSFloatingWindowLevel];
-  [self.window setIgnoresMouseEvents:YES];
-
-  // Create a content view
-  NSView *contentView = [[NSView alloc]
-      initWithFrame:NSMakeRect(0, 0, windowWidth, windowHeight)];
-  [contentView setWantsLayer:YES];
-
-  // Set a background color - this will show through the text-shaped mask
-  contentView.layer.backgroundColor = [[NSColor greenColor] CGColor];
-
+- (void)updateTextMask:(NSString *)text
+              withSize:(NSSize)textSize
+           windowWidth:(CGFloat)windowWidth
+          windowHeight:(CGFloat)windowHeight {
   // Create text-shaped mask using Core Text
   CAShapeLayer *textMask = [CAShapeLayer layer];
 
   // Create attributed string
+  NSDictionary *attributes = @{NSFontAttributeName : self.monospaceFont};
   NSAttributedString *attributedString =
       [[NSAttributedString alloc] initWithString:text attributes:attributes];
 
@@ -86,7 +75,7 @@
 
   // Create a path for the text frame
   CGRect textRect =
-      CGRectMake(padding, padding, textSize.width, textSize.height);
+      CGRectMake(self.padding, self.padding, textSize.width, textSize.height);
   CGPathRef framePath = CGPathCreateWithRect(textRect, NULL);
   CTFrameRef frame =
       CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), framePath, NULL);
@@ -116,10 +105,10 @@
         if (glyphPath) {
           // Adjust Y coordinate to account for padding and proper text
           // positioning
-          CGFloat adjustedY = padding + (textSize.height - fontSize) +
+          CGFloat adjustedY = self.padding + (textSize.height - self.fontSize) +
                               lineOrigins[i].y + positions[k].y;
           CGPoint glyphPosition = CGPointMake(
-              lineOrigins[i].x + positions[k].x + padding, adjustedY);
+              lineOrigins[i].x + positions[k].x + self.padding, adjustedY);
           CGAffineTransform transform = CGAffineTransformMakeTranslation(
               glyphPosition.x, glyphPosition.y);
           CGPathAddPath(textPath, &transform, glyphPath);
@@ -129,20 +118,73 @@
     }
   }
 
-  // No need for additional flipping since we handled it in the loop
+  // Apply the new mask
   textMask.path = textPath;
-  contentView.layer.mask = textMask;
+  self.contentView.layer.mask = textMask;
 
   // Cleanup
   CGPathRelease(textPath);
   CGPathRelease(framePath);
   CFRelease(frame);
   CFRelease(framesetter);
+}
 
-  [self.window setContentView:contentView];
-  [self.window setTitle:@"Circular Window"];
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+  // Set up base properties
+  self.fontSize = 56.0;
+  self.padding = 20;
+
+  // Set monospace font
+  self.monospaceFont = [NSFont fontWithName:@"Monaco" size:self.fontSize];
+  if (!self.monospaceFont) {
+    self.monospaceFont =
+        [NSFont monospacedSystemFontOfSize:self.fontSize
+                                    weight:NSFontWeightRegular];
+  }
+
+  // Create initial window with minimal size (will be resized by settext)
+  NSRect windowRect = NSMakeRect(100, 100, 100, 100);
+  NSUInteger windowStyle = NSWindowStyleMaskBorderless;
+
+  self.window =
+      [[NonFocusableWindow alloc] initWithContentRect:windowRect
+                                            styleMask:windowStyle
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+
+  // Make the window background transparent
+  [self.window setBackgroundColor:[NSColor clearColor]];
+  [self.window setOpaque:NO];
+  [self.window setHasShadow:YES];
+  [self.window setAlphaValue:0.5]; // 50% transparency
+
+  // Make window non-focusable and click-through
+  [self.window setLevel:NSFloatingWindowLevel];
+  [self.window setIgnoresMouseEvents:YES];
+
+  // Create a content view (will be resized by settext)
+  self.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+  [self.contentView setWantsLayer:YES];
+
+  // Set a background color - this will show through the text-shaped mask
+  self.contentView.layer.backgroundColor = [[NSColor greenColor] CGColor];
+
+  [self.window setContentView:self.contentView];
+  [self.window setTitle:@"LucidOSD Window"];
   [self.window makeKeyAndOrderFront:nil];
   [self.window center];
+
+  // Set initial text using settext function
+  [self settext:@"Volume 50%"];
+
+  // Schedule text change after 1 second
+  [self performSelector:@selector(changeTextAfterDelay)
+             withObject:nil
+             afterDelay:1.0];
+}
+
+- (void)changeTextAfterDelay {
+  [self settext:@"NEW VALUE"];
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
