@@ -1,7 +1,11 @@
+#import "AppDelegate.h"
+#import "lucidosd.h"
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
-#import "AppDelegate.h"
+
+// Global instance of AppDelegate for C API access
+static AppDelegate *g_appDelegate = nil;
 
 @implementation NonFocusableWindow
 
@@ -118,6 +122,9 @@
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
+  // Store global reference for C API access
+  g_appDelegate = self;
+
   // Set up base properties
   self.fontSize = 56.0;
   self.padding = 20;
@@ -180,3 +187,28 @@
 }
 
 @end
+
+// C API Functions
+int lucidosd_text(const char *message, lucidosd_position_t pos,
+                  int duration_ms) {
+  if (!g_appDelegate) {
+    return -1; // AppDelegate not initialized
+  }
+
+  if (!message) {
+    return -2; // Invalid message
+  }
+
+  // Convert C string to NSString
+  NSString *nsMessage = [NSString stringWithUTF8String:message];
+  if (!nsMessage) {
+    return -3; // Failed to convert string
+  }
+
+  // Call settext on the main thread
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [g_appDelegate settext:nsMessage];
+  });
+
+  return 0; // Success
+}

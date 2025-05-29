@@ -1,5 +1,5 @@
-#import <Cocoa/Cocoa.h>
 #import "AppDelegate.h"
+#import <Cocoa/Cocoa.h>
 
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
