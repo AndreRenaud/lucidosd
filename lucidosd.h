@@ -15,25 +15,36 @@ typedef enum {
     OSD_BOTTOM_RIGHT
 } lucidosd_position_t;
 
-// lucidosd_init initializes the LucidOSD system with the specified color, font, and size.
+// lucidosd_init initializes the LucidOSD system with the specified color,
+// font, and size.
 // @param color The color to use for the OSD text (RGBA format).
 // @param font_name The name of the font to use (e.g., "Monaco").
 // @param font_size The size of the font to use.
-// @return 0 on success, negative value on error (e.g., -1 if already initialized).
+// @return 0 on success, negative value on error (e.g., -1 if already
+// initialized).
 int lucidosd_init(uint32_t color, const char *font_name, double font_size);
 
-// lucidosd_cleanup cleans up the LucidOSD system, releasing any resources used.
-// This should be called when the application is exiting or no longer needs the OSD.
-// All lucidosd functions will return an error after this call.
+// lucidosd_cleanup cleans up the LucidOSD system, releasing any resources
+// used. This should be called when the application is exiting or no longer
+// needs the OSD. All lucidosd functions will return an error after this call.
 int lucidosd_cleanup(void);
 
-// lucidosd_text displays a message on the screen at the specified position and font.
+// lucidosd_text displays a message on the screen at the specified position.
 // @param message The message to display.
-// @param pos The position on the screen where the message will be displayed.
-// @param font The font to use for the message.
-// @param duration_ms The duration in milliseconds for which the message will be displayed (== 0 means display forever)
+// @param pos The position on the screen where the message will be displayed
+// (currently ignored - displays at center).
+// @param duration_ms The duration in milliseconds for which the message will
+// be displayed (currently ignored - displays until changed).
 // @return 0 on success, negative value on error.
-int lucidosd_text(const char *message, lucidosd_position_t pos, int duration_ms);
+int lucidosd_text(const char *message, lucidosd_position_t pos,
+                  int duration_ms);
+
+// lucidosd_bar displays a progress bar on the screen (not yet implemented).
+// @param value The value to display (0.0 to 1.0).
+// @param pos The position on the screen where the bar will be displayed.
+// @param duration_ms The duration in milliseconds for which the bar will be
+// displayed.
+// @return 0 on success, negative value on error.
 int lucidosd_bar(double value, lucidosd_position_t pos, int duration_ms);
 
 #endif

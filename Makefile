@@ -1,6 +1,6 @@
 SOURCES=lucidosd_cocoa.m example.c
 OBJECTS=lucidosd_cocoa.o example.o
-HEADERS=lucidosd_cocoa.h
+HEADERS=lucidosd.h
 CLANG_FORMAT?=clang-format
 
 example: $(OBJECTS)
