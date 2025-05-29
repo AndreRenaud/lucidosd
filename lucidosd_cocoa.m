@@ -123,36 +123,25 @@ static LucidOSDAppDelegate *g_appDelegate = nil;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-  // Store global reference for C API access
-  g_appDelegate = self;
+  // This method is called when the app finishes launching
+  // All initialization is now handled through the C API lucidosd_init function
+}
 
-  // Set up base properties
-  self.fontSize = 56.0;
-  self.padding = 20;
-
-  // Set monospace font
-  self.monospaceFont = [NSFont fontWithName:@"Monaco" size:self.fontSize];
-  if (!self.monospaceFont) {
-    self.monospaceFont =
-        [NSFont monospacedSystemFontOfSize:self.fontSize
-                                    weight:NSFontWeightRegular];
-  }
-
+- (void)createWindowWithColor:(NSColor *)backgroundColor alpha:(CGFloat)alpha {
   // Create initial window with minimal size (will be resized by settext)
   NSRect windowRect = NSMakeRect(100, 100, 100, 100);
   NSUInteger windowStyle = NSWindowStyleMaskBorderless;
 
-  self.window =
-      [[NonFocusableWindow alloc] initWithContentRect:windowRect
-                                            styleMask:windowStyle
-                                              backing:NSBackingStoreBuffered
-                                                defer:NO];
+  self.window = [[NonFocusableWindow alloc] initWithContentRect:windowRect
+                                                      styleMask:windowStyle
+                                                        backing:NSBackingStoreBuffered
+                                                          defer:NO];
 
   // Make the window background transparent
   [self.window setBackgroundColor:[NSColor clearColor]];
   [self.window setOpaque:NO];
   [self.window setHasShadow:YES];
-  [self.window setAlphaValue:0.5]; // 50% transparency
+  [self.window setAlphaValue:alpha];
 
   // Make window non-focusable and click-through
   [self.window setLevel:NSFloatingWindowLevel];
@@ -161,26 +150,12 @@ static LucidOSDAppDelegate *g_appDelegate = nil;
   // Create a content view (will be resized by settext)
   self.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
   [self.contentView setWantsLayer:YES];
-
-  // Set a background color - this will show through the text-shaped mask
-  self.contentView.layer.backgroundColor = [[NSColor greenColor] CGColor];
+  self.contentView.layer.backgroundColor = backgroundColor.CGColor;
 
   [self.window setContentView:self.contentView];
   [self.window setTitle:@"LucidOSD Window"];
   [self.window makeKeyAndOrderFront:nil];
   [self.window center];
-
-  // Set initial text using settext function
-  [self settext:@"Volume 50%"];
-
-  // Schedule text change after 1 second
-  [self performSelector:@selector(changeTextAfterDelay)
-             withObject:nil
-             afterDelay:1.0];
-}
-
-- (void)changeTextAfterDelay {
-  [self settext:@"NEW VALUE"];
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
@@ -235,41 +210,12 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size) {
                                     weight:NSFontWeightRegular];
   }
 
-  // Create initial window with minimal size (will be resized by settext)
-  NSRect windowRect = NSMakeRect(100, 100, 100, 100);
-  NSUInteger windowStyle = NSWindowStyleMaskBorderless;
-
-  g_appDelegate.window =
-      [[NonFocusableWindow alloc] initWithContentRect:windowRect
-                                            styleMask:windowStyle
-                                              backing:NSBackingStoreBuffered
-                                                defer:NO];
-
-  // Make the window background transparent
-  [g_appDelegate.window setBackgroundColor:[NSColor clearColor]];
-  [g_appDelegate.window setOpaque:NO];
-  [g_appDelegate.window setHasShadow:YES];
-  [g_appDelegate.window setAlphaValue:alpha];
-
-  // Make window non-focusable and click-through
-  [g_appDelegate.window setLevel:NSFloatingWindowLevel];
-  [g_appDelegate.window setIgnoresMouseEvents:YES];
-
-  // Create a content view (will be resized by settext)
-  g_appDelegate.contentView =
-      [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
-  [g_appDelegate.contentView setWantsLayer:YES];
-
+  // Create window using helper method
   NSColor *backgroundColor = [NSColor colorWithRed:red
                                              green:green
                                               blue:blue
                                              alpha:1.0];
-  g_appDelegate.contentView.layer.backgroundColor = backgroundColor.CGColor;
-
-  [g_appDelegate.window setContentView:g_appDelegate.contentView];
-  [g_appDelegate.window setTitle:@"LucidOSD Window"];
-  [g_appDelegate.window makeKeyAndOrderFront:nil];
-  [g_appDelegate.window center];
+  [g_appDelegate createWindowWithColor:backgroundColor alpha:alpha];
 
   return 0; // Success
 }
@@ -346,7 +292,7 @@ int lucidosd_process_events(double duration_seconds) {
 
   // Process events for the specified duration
   NSDate *endTime = [NSDate dateWithTimeIntervalSinceNow:duration_seconds];
-  while ([endTime timeIntervalSinceNow] > 0) {
+  do {
     NSEvent *event =
         [app nextEventMatchingMask:NSEventMaskAny
                          untilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]
@@ -355,7 +301,6 @@ int lucidosd_process_events(double duration_seconds) {
     if (event) {
       [app sendEvent:event];
     }
-  }
-
+  } while ([endTime timeIntervalSinceNow] > 0);
   return 0; // Success
 }

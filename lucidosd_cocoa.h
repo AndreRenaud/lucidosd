@@ -13,5 +13,6 @@
 @property(assign) CGFloat padding;
 
 - (void)settext:(NSString *)newText;
+- (void)createWindowWithColor:(NSColor *)backgroundColor alpha:(CGFloat)alpha;
 
 @end
