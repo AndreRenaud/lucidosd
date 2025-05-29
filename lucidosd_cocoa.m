@@ -1,11 +1,12 @@
-#import "AppDelegate.h"
-#import "lucidosd.h"
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 
-// Global instance of AppDelegate for C API access
-static AppDelegate *g_appDelegate = nil;
+#import "lucidosd.h"
+#import "lucidosd_cocoa.h"
+
+// Global instance of LucidOSDAppDelegate for C API access
+static LucidOSDAppDelegate *g_appDelegate = nil;
 
 @implementation NonFocusableWindow
 
@@ -19,7 +20,7 @@ static AppDelegate *g_appDelegate = nil;
 
 @end
 
-@implementation AppDelegate
+@implementation LucidOSDAppDelegate
 
 - (void)settext:(NSString *)newText {
   self.currentText = newText;
@@ -208,8 +209,8 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size) {
   NSApplication *app = [NSApplication sharedApplication];
   [app setActivationPolicy:NSApplicationActivationPolicyRegular];
 
-  // Create AppDelegate instance
-  g_appDelegate = [[AppDelegate alloc] init];
+  // Create LucidOSDAppDelegate instance
+  g_appDelegate = [[LucidOSDAppDelegate alloc] init];
   if (!g_appDelegate) {
     return -4; // Failed to create AppDelegate
   }

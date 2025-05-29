@@ -4,7 +4,7 @@
 @interface NonFocusableWindow : NSWindow
 @end
 
-@interface AppDelegate : NSObject <NSApplicationDelegate>
+@interface LucidOSDAppDelegate : NSObject <NSApplicationDelegate>
 @property(strong) NonFocusableWindow *window;
 @property(strong) NSView *contentView;
 @property(strong) NSString *currentText;

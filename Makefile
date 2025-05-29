@@ -1,6 +1,6 @@
-SOURCES=window.m example.c
-OBJECTS=window.o example.o
-HEADERS=AppDelegate.h
+SOURCES=lucidosd_cocoa.m example.c
+OBJECTS=lucidosd_cocoa.o example.o
+HEADERS=lucidosd_cocoa.h
 CLANG_FORMAT?=clang-format
 
 example: $(OBJECTS)
