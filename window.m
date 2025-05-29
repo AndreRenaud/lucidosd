@@ -189,6 +189,87 @@ static AppDelegate *g_appDelegate = nil;
 @end
 
 // C API Functions
+int lucidosd_init(uint32_t color, const char *font_name, double font_size) {
+  // Check if already initialized
+  if (g_appDelegate != nil) {
+    return -1; // Already initialized
+  }
+
+  // Validate parameters
+  if (!font_name) {
+    return -2; // Invalid font name
+  }
+
+  if (font_size <= 0) {
+    return -3; // Invalid font size
+  }
+
+  // Create AppDelegate instance
+  g_appDelegate = [[AppDelegate alloc] init];
+  if (!g_appDelegate) {
+    return -4; // Failed to create AppDelegate
+  }
+
+  // Set up base properties
+  g_appDelegate.fontSize = font_size;
+  g_appDelegate.padding = 20;
+
+  // Set font
+  NSString *fontNameString = [NSString stringWithUTF8String:font_name];
+  g_appDelegate.monospaceFont = [NSFont fontWithName:fontNameString
+                                                size:font_size];
+  if (!g_appDelegate.monospaceFont) {
+    g_appDelegate.monospaceFont =
+        [NSFont monospacedSystemFontOfSize:font_size
+                                    weight:NSFontWeightRegular];
+  }
+
+  // Create initial window with minimal size (will be resized by settext)
+  NSRect windowRect = NSMakeRect(100, 100, 100, 100);
+  NSUInteger windowStyle = NSWindowStyleMaskBorderless;
+
+  g_appDelegate.window =
+      [[NonFocusableWindow alloc] initWithContentRect:windowRect
+                                            styleMask:windowStyle
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+
+  // Make the window background transparent
+  [g_appDelegate.window setBackgroundColor:[NSColor clearColor]];
+  [g_appDelegate.window setOpaque:NO];
+  [g_appDelegate.window setHasShadow:YES];
+  [g_appDelegate.window setAlphaValue:0.5]; // 50% transparency
+
+  // Make window non-focusable and click-through
+  [g_appDelegate.window setLevel:NSFloatingWindowLevel];
+  [g_appDelegate.window setIgnoresMouseEvents:YES];
+
+  // Create a content view (will be resized by settext)
+  g_appDelegate.contentView =
+      [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+  [g_appDelegate.contentView setWantsLayer:YES];
+
+  // Set background color based on the color parameter
+  // Convert uint32_t color (RGBA) to NSColor
+  CGFloat red = ((color >> 24) & 0xFF) / 255.0;
+  CGFloat green = ((color >> 16) & 0xFF) / 255.0;
+  CGFloat blue = ((color >> 8) & 0xFF) / 255.0;
+  CGFloat alpha = (color & 0xFF) / 255.0;
+
+  NSColor *backgroundColor = [NSColor colorWithRed:red
+                                             green:green
+                                              blue:blue
+                                             alpha:alpha];
+  g_appDelegate.contentView.layer.backgroundColor = backgroundColor.CGColor;
+
+  [g_appDelegate.window setContentView:g_appDelegate.contentView];
+  [g_appDelegate.window setTitle:@"LucidOSD Window"];
+  [g_appDelegate.window makeKeyAndOrderFront:nil];
+  [g_appDelegate.window center];
+
+  return 0; // Success
+}
+
 int lucidosd_text(const char *message, lucidosd_position_t pos,
                   int duration_ms) {
   if (!g_appDelegate) {
@@ -209,6 +290,68 @@ int lucidosd_text(const char *message, lucidosd_position_t pos,
   dispatch_async(dispatch_get_main_queue(), ^{
     [g_appDelegate settext:nsMessage];
   });
+
+  return 0; // Success
+}
+
+int lucidosd_cleanup(void) {
+  if (!g_appDelegate) {
+    return -1; // AppDelegate not initialized
+  }
+
+  // Hide and close the window
+  if (g_appDelegate.window) {
+    [g_appDelegate.window close];
+    g_appDelegate.window = nil;
+  }
+
+  // Clear content view
+  g_appDelegate.contentView = nil;
+
+  // Clear other properties
+  g_appDelegate.currentText = nil;
+  g_appDelegate.monospaceFont = nil;
+
+  // Release the AppDelegate instance
+  g_appDelegate = nil;
+
+  return 0; // Success
+}
+
+int lucidosd_process_events(double duration_seconds) {
+  if (!g_appDelegate) {
+    return -1; // AppDelegate not initialized
+  }
+
+  NSApplication *app = [NSApplication sharedApplication];
+
+  // Ensure the app is launched
+  [app finishLaunching];
+
+  if (duration_seconds <= 0) {
+    // Process events immediately and return
+    NSEvent *event = [app nextEventMatchingMask:NSEventMaskAny
+                                      untilDate:[NSDate distantPast]
+                                         inMode:NSDefaultRunLoopMode
+                                        dequeue:YES];
+    if (event) {
+      [app sendEvent:event];
+    }
+    return 0;
+  }
+
+  // Process events for the specified duration
+  NSDate *endTime = [NSDate dateWithTimeIntervalSinceNow:duration_seconds];
+  while ([endTime timeIntervalSinceNow] > 0) {
+    NSEvent *event =
+        [app nextEventMatchingMask:NSEventMaskAny
+                         untilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]
+                            inMode:NSDefaultRunLoopMode
+                           dequeue:YES];
+    if (event) {
+      [app sendEvent:event];
+    }
+  }
 
   return 0; // Success
 }

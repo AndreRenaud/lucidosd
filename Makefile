@@ -8,6 +8,6 @@ format:
 	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS)
 
 clean:
-	rm -f example
+	rm -f example *.o
 
 .PHONY: clean format
