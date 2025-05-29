@@ -26,7 +26,7 @@ int main(int argc, const char *argv[])
     // Process events to show the window for 3 seconds
     sleep(3);
 
-    result = lucidosd_text("NEW VALUE", OSD_TOP_CENTER, 0);
+    result = lucidosd_text("NEW VALUE", OSD_TOP_RIGHT, 0);
     if (result != 0) {
         printf("Failed to update text: %d\n", result);
     } else {

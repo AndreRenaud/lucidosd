@@ -17,6 +17,10 @@
 @property(assign) CGFloat padding;
 
 - (void)settext:(NSString *)newText;
+- (void)settext:(NSString *)newText position:(lucidosd_position_t)pos;
+- (NSPoint)calculateWindowOrigin:(lucidosd_position_t)pos
+                     windowWidth:(CGFloat)windowWidth
+                    windowHeight:(CGFloat)windowHeight;
 - (void)createWindowWithColor:(NSColor *)backgroundColor alpha:(CGFloat)alpha;
 
 @end
@@ -40,7 +44,91 @@ static LucidOSDAppDelegate *g_appDelegate = nil;
 
 @implementation LucidOSDAppDelegate
 
+- (NSPoint)calculateWindowOrigin:(lucidosd_position_t)pos
+                     windowWidth:(CGFloat)windowWidth
+                    windowHeight:(CGFloat)windowHeight
+{
+    NSRect screenFrame = [[NSScreen mainScreen] visibleFrame];
+    CGFloat margin = 50; // Margin from screen edges
+
+    NSPoint origin;
+
+    switch (pos) {
+    case OSD_TOP_LEFT:
+        origin.x = screenFrame.origin.x + margin;
+        origin.y = screenFrame.origin.y + screenFrame.size.height -
+                   windowHeight - margin;
+        break;
+
+    case OSD_TOP_CENTER:
+        origin.x =
+            screenFrame.origin.x + (screenFrame.size.width - windowWidth) / 2;
+        origin.y = screenFrame.origin.y + screenFrame.size.height -
+                   windowHeight - margin;
+        break;
+
+    case OSD_TOP_RIGHT:
+        origin.x = screenFrame.origin.x + screenFrame.size.width -
+                   windowWidth - margin;
+        origin.y = screenFrame.origin.y + screenFrame.size.height -
+                   windowHeight - margin;
+        break;
+
+    case OSD_MIDDLE_LEFT:
+        origin.x = screenFrame.origin.x + margin;
+        origin.y = screenFrame.origin.y +
+                   (screenFrame.size.height - windowHeight) / 2;
+        break;
+
+    case OSD_MIDDLE_CENTER:
+        origin.x =
+            screenFrame.origin.x + (screenFrame.size.width - windowWidth) / 2;
+        origin.y = screenFrame.origin.y +
+                   (screenFrame.size.height - windowHeight) / 2;
+        break;
+
+    case OSD_MIDDLE_RIGHT:
+        origin.x = screenFrame.origin.x + screenFrame.size.width -
+                   windowWidth - margin;
+        origin.y = screenFrame.origin.y +
+                   (screenFrame.size.height - windowHeight) / 2;
+        break;
+
+    case OSD_BOTTOM_LEFT:
+        origin.x = screenFrame.origin.x + margin;
+        origin.y = screenFrame.origin.y + margin;
+        break;
+
+    case OSD_BOTTOM_CENTER:
+        origin.x =
+            screenFrame.origin.x + (screenFrame.size.width - windowWidth) / 2;
+        origin.y = screenFrame.origin.y + margin;
+        break;
+
+    case OSD_BOTTOM_RIGHT:
+        origin.x = screenFrame.origin.x + screenFrame.size.width -
+                   windowWidth - margin;
+        origin.y = screenFrame.origin.y + margin;
+        break;
+
+    default:
+        // Default to center
+        origin.x =
+            screenFrame.origin.x + (screenFrame.size.width - windowWidth) / 2;
+        origin.y = screenFrame.origin.y +
+                   (screenFrame.size.height - windowHeight) / 2;
+        break;
+    }
+
+    return origin;
+}
+
 - (void)settext:(NSString *)newText
+{
+    [self settext:newText position:OSD_MIDDLE_CENTER];
+}
+
+- (void)settext:(NSString *)newText position:(lucidosd_position_t)pos
 {
     self.currentText = newText;
 
@@ -52,10 +140,14 @@ static LucidOSDAppDelegate *g_appDelegate = nil;
     CGFloat windowWidth = textSize.width + (self.padding * 2);
     CGFloat windowHeight = textSize.height + (self.padding * 2);
 
-    // Resize the window
+    // Calculate window position based on position parameter
+    NSPoint windowOrigin = [self calculateWindowOrigin:pos
+                                           windowWidth:windowWidth
+                                          windowHeight:windowHeight];
+
+    // Resize and reposition the window
     NSRect newWindowRect =
-        NSMakeRect(self.window.frame.origin.x, self.window.frame.origin.y,
-                   windowWidth, windowHeight);
+        NSMakeRect(windowOrigin.x, windowOrigin.y, windowWidth, windowHeight);
     [self.window setFrame:newWindowRect display:YES];
 
     // Resize content view
@@ -185,7 +277,6 @@ static LucidOSDAppDelegate *g_appDelegate = nil;
     [self.window setContentView:self.contentView];
     [self.window setTitle:@"LucidOSD Window"];
     [self.window makeKeyAndOrderFront:nil];
-    [self.window center];
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app
@@ -299,11 +390,11 @@ int lucidosd_text(const char *message, lucidosd_position_t pos,
     // Check if we're already on the main thread
     if ([NSThread isMainThread]) {
         // We're on the main thread, call settext directly
-        [g_appDelegate settext:nsMessage];
+        [g_appDelegate settext:nsMessage position:pos];
     } else {
         // We're on a background thread, dispatch to main thread
         dispatch_sync(dispatch_get_main_queue(), ^{
-          [g_appDelegate settext:nsMessage];
+          [g_appDelegate settext:nsMessage position:pos];
         });
     }
 

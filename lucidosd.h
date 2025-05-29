@@ -31,8 +31,7 @@ int lucidosd_cleanup(void);
 
 // lucidosd_text displays a message on the screen at the specified position.
 // @param message The message to display.
-// @param pos The position on the screen where the message will be displayed
-// (currently ignored - displays at center).
+// @param pos The position on the screen where the message will be displayed.
 // @param duration_ms The duration in milliseconds for which the message will
 // be displayed (currently ignored - displays until changed).
 // @return 0 on success, negative value on error.
