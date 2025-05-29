@@ -1,4 +1,4 @@
-SOURCES=window.m example.m
+SOURCES=window.m example.c
 HEADERS=AppDelegate.h
 CLANG_FORMAT?=clang-format
 example: $(SOURCES)

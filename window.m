@@ -204,6 +204,10 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size) {
     return -3; // Invalid font size
   }
 
+  // Initialize NSApplication
+  NSApplication *app = [NSApplication sharedApplication];
+  [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+
   // Create AppDelegate instance
   g_appDelegate = [[AppDelegate alloc] init];
   if (!g_appDelegate) {
