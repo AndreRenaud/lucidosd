@@ -54,11 +54,41 @@
   NSView *contentView =
       [[NSView alloc] initWithFrame:NSMakeRect(0, 0, size, size)];
   [contentView setWantsLayer:YES];
-  contentView.layer.mask = [CAShapeLayer layer];
-  ((CAShapeLayer *)contentView.layer.mask).path = [circlePath CGPath];
 
   // Set a background color for the circular area
-  contentView.layer.backgroundColor = [[NSColor windowBackgroundColor] CGColor];
+  contentView.layer.backgroundColor = [[NSColor greenColor] CGColor];
+
+  // Add text label with monospace font BEFORE applying the mask
+  NSTextField *textField =
+      [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, size, size)];
+  [textField setStringValue:@"Volume 50%"];
+  [textField setBezeled:NO];
+  [textField setDrawsBackground:NO];
+  [textField setEditable:NO];
+  [textField setSelectable:NO];
+  [textField setAlignment:NSTextAlignmentCenter];
+  [textField setTextColor:[NSColor whiteColor]];
+  [textField setWantsLayer:YES]; // Ensure text field has a layer
+
+  double fontSize = 56.0;
+
+  // Set monospace font
+  NSFont *monospaceFont = [NSFont fontWithName:@"Monaco" size:fontSize];
+  if (!monospaceFont) {
+    monospaceFont = [NSFont monospacedSystemFontOfSize:fontSize
+                                                weight:NSFontWeightRegular];
+  }
+  [textField setFont:monospaceFont];
+
+  // Center the text vertically - use a simpler approach
+  [textField
+      setFrame:NSMakeRect(50, (size / 2) - fontSize / 2, size - 100, fontSize)];
+
+  [contentView addSubview:textField];
+
+  // Apply circular mask AFTER adding the text
+  contentView.layer.mask = [CAShapeLayer layer];
+  ((CAShapeLayer *)contentView.layer.mask).path = [circlePath CGPath];
 
   [self.window setContentView:contentView];
   [self.window setTitle:@"Circular Window"];
