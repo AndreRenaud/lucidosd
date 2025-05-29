@@ -15,7 +15,16 @@ typedef enum {
     OSD_BOTTOM_RIGHT
 } lucidosd_position_t;
 
+// lucidosd_init initializes the LucidOSD system with the specified color, font, and size.
+// @param color The color to use for the OSD text (RGBA format).
+// @param font_name The name of the font to use (e.g., "Monaco").
+// @param font_size The size of the font to use.
+// @return 0 on success, negative value on error (e.g., -1 if already initialized).
 int lucidosd_init(uint32_t color, const char *font_name, double font_size);
+
+// lucidosd_cleanup cleans up the LucidOSD system, releasing any resources used.
+// This should be called when the application is exiting or no longer needs the OSD.
+// All lucidosd functions will return an error after this call.
 int lucidosd_cleanup(void);
 
 // lucidosd_process_events processes UI events for the specified duration

@@ -217,6 +217,12 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size) {
   // Set up base properties
   g_appDelegate.fontSize = font_size;
   g_appDelegate.padding = 20;
+  // Set background color based on the color parameter
+  // Convert uint32_t color (RGBA) to NSColor
+  CGFloat red = ((color >> 24) & 0xFF) / 255.0;
+  CGFloat green = ((color >> 16) & 0xFF) / 255.0;
+  CGFloat blue = ((color >> 8) & 0xFF) / 255.0;
+  CGFloat alpha = (color & 0xFF) / 255.0;
 
   // Set font
   NSString *fontNameString = [NSString stringWithUTF8String:font_name];
@@ -242,7 +248,7 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size) {
   [g_appDelegate.window setBackgroundColor:[NSColor clearColor]];
   [g_appDelegate.window setOpaque:NO];
   [g_appDelegate.window setHasShadow:YES];
-  [g_appDelegate.window setAlphaValue:0.5]; // 50% transparency
+  [g_appDelegate.window setAlphaValue:alpha];
 
   // Make window non-focusable and click-through
   [g_appDelegate.window setLevel:NSFloatingWindowLevel];
@@ -253,17 +259,10 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size) {
       [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
   [g_appDelegate.contentView setWantsLayer:YES];
 
-  // Set background color based on the color parameter
-  // Convert uint32_t color (RGBA) to NSColor
-  CGFloat red = ((color >> 24) & 0xFF) / 255.0;
-  CGFloat green = ((color >> 16) & 0xFF) / 255.0;
-  CGFloat blue = ((color >> 8) & 0xFF) / 255.0;
-  CGFloat alpha = (color & 0xFF) / 255.0;
-
   NSColor *backgroundColor = [NSColor colorWithRed:red
                                              green:green
                                               blue:blue
-                                             alpha:alpha];
+                                             alpha:1.0];
   g_appDelegate.contentView.layer.backgroundColor = backgroundColor.CGColor;
 
   [g_appDelegate.window setContentView:g_appDelegate.contentView];
