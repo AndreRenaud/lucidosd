@@ -1,7 +1,6 @@
 OS?=$(shell uname -s)
 
 SOURCES=example.c
-OBJECTS=example.o
 ifeq ($(OS),Darwin)
 SOURCES += lucidosd_cocoa.m
 OBJECTS += lucidosd_cocoa.o
@@ -11,8 +10,11 @@ endif
 HEADERS=lucidosd.h
 CLANG_FORMAT?=clang-format
 
-example: $(OBJECTS)
-	$(CC) -o $@ $(OBJECTS) $(LFLAGS)
+example: liblucidosd.a example.o
+	$(CC) -o $@ example.o liblucidosd.a $(LFLAGS)
+
+liblucidosd.a: $(OBJECTS)
+	ar rcs $@ $^
 
 %.o: %.m
 	$(CC) -c -o $@ $< $(CFLAGS)
