@@ -41,8 +41,11 @@ $psi.RedirectStandardInput = $true
 $psi.RedirectStandardOutput = $true
 $proc = [System.Diagnostics.Process]::Start($psi)
 
-$line = $proc.StandardOutput.ReadLine()
-Write-Host "osd_show: $line"
+# Other lines (e.g. "MONITORS 1") come first
+do {
+    $line = $proc.StandardOutput.ReadLine()
+    Write-Host "osd_show: $line"
+} while ($null -ne $line -and $line -notlike "SHOWN*" -and $line -notlike "ERROR*")
 if ($line -notlike "SHOWN*") {
     throw "osd_show failed: $line"
 }
