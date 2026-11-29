@@ -10,8 +10,10 @@ RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential pkg-config \
         libx11-dev libxext-dev libxrandr-dev libxft-dev libxcomposite-dev \
+        libwayland-dev wayland-protocols \
         fonts-dejavu-core \
-        xvfb x11-apps x11-utils x11-xserver-utils picom imagemagick && \
+        xvfb x11-apps x11-utils x11-xserver-utils picom imagemagick \
+        sway swaybg grim && \
     rm -rf /var/lib/apt/lists/*
 
 FROM test AS desktop

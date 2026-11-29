@@ -1,6 +1,6 @@
-# Builds and tests LucidOSD on Linux (X11) in the same container used
-# locally, and captures the README screenshot on an XFCE desktop (fetch it
-# with scripts/screenshots.sh linux).
+# Builds and tests LucidOSD on Linux (X11 and Wayland) in the same container
+# used locally, and captures the README screenshot on an XFCE desktop (fetch
+# it with scripts/screenshots.sh linux).
 name: Linux
 
 on:
@@ -14,8 +14,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build and test
+      - name: Build and test (X11)
         run: scripts/container.sh linux test
+
+      - name: Test (Wayland)
+        if: ${{ !cancelled() }}
+        run: scripts/container.sh wayland test
 
       - name: Screenshot
         if: always()
@@ -29,4 +33,5 @@ jobs:
             docs/screenshots/linux.png
             build/linux-screenshot/
             build/linux/
+            build/wayland/
           if-no-files-found: ignore

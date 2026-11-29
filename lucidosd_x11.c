@@ -18,6 +18,8 @@
 // Threading: all functions may be called from any thread. They are
 // serialised with a mutex, and LucidOSD uses its own X connection, so no
 // XInitThreads() call is needed.
+//
+// The public API is in lucidosd_linux.c, which calls into this backend.
 
 #include <pthread.h>
 #include <stdio.h>
@@ -32,6 +34,7 @@
 #include <X11/extensions/shape.h>
 
 #include "lucidosd_internal.h"
+#include "lucidosd_linux.h"
 
 struct lucidosd_x11 {
     Display *dpy;
@@ -495,7 +498,8 @@ static int cleanup_locked(void)
     return 0;
 }
 
-int lucidosd_init(uint32_t color, const char *font_name, double font_size)
+int lucidosd_x11_init(uint32_t color, const char *font_name,
+                      double font_size)
 {
     pthread_mutex_lock(&g_lock);
     int ret = init_locked(color, font_name, font_size);
@@ -503,18 +507,15 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size)
     return ret;
 }
 
-int lucidosd_text(const char *message, lucidosd_position_t pos,
-                  int duration_ms)
+int lucidosd_x11_text(const char *message, lucidosd_position_t pos)
 {
-    (void)duration_ms; // TODO: not yet implemented
-
     pthread_mutex_lock(&g_lock);
     int ret = text_locked(message, pos);
     pthread_mutex_unlock(&g_lock);
     return ret;
 }
 
-int lucidosd_cleanup(void)
+int lucidosd_x11_cleanup(void)
 {
     pthread_mutex_lock(&g_lock);
     int ret = cleanup_locked();

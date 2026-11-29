@@ -33,7 +33,10 @@ The screenshots are taken by the GitHub Actions workflows. Run
 
 - **Windows** - Native Win32 API support
 - **macOS** - Cocoa framework integration
-- **Linux** - X11 (Wayland via XWayland; native Wayland support is planned)
+- **Linux** - X11, and native Wayland on compositors with the
+  `wlr-layer-shell` protocol (sway, Hyprland, KDE and other wlroots-based
+  compositors). Other Wayland compositors (e.g. GNOME) use X11 via XWayland.
+  Set `LUCIDOSD_BACKEND=x11` or `LUCIDOSD_BACKEND=wayland` to force one.
 
 ## Quick Start
 
@@ -122,7 +125,10 @@ int main() {
 
 - `lucidosd.h` - Public C API header
 - `lucidosd_cocoa.m` - macOS Cocoa implementation
+- `lucidosd_linux.c` - Linux front end: picks the Wayland or X11 backend
 - `lucidosd_x11.c` - Linux X11 implementation
+- `lucidosd_wayland.c` - Linux Wayland implementation (wlr-layer-shell)
+- `protocols/` - Wayland protocol definitions
 - `lucidosd_win32.c` - Windows Win32 implementation
 - `lucidosd_internal.h` - Helpers shared between the implementations
 - `example.c` - Example application demonstrating the API
@@ -144,6 +150,8 @@ int main() {
 - GCC or Clang
 - X11, Xext (Shape), Xrandr, Xft and fontconfig development libraries
   (Debian/Ubuntu: `libx11-dev libxext-dev libxrandr-dev libxft-dev`)
+- Wayland: `libwayland-dev` and `wayland-protocols` (FreeType comes with
+  Xft). Build with `make WAYLAND=0` to leave Wayland support out.
 - pkg-config
 
 **Windows:**
@@ -168,6 +176,7 @@ make
 ```bash
 make check                          # API tests on this machine (needs a display)
 scripts/container.sh linux test     # Linux build + tests in a container (Xvfb)
+scripts/container.sh wayland test   # ... against a headless Wayland compositor
 scripts/container.sh windows test   # Windows cross-build + tests under Wine
 scripts/test-all.sh                 # all of the above
 ```

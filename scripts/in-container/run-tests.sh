@@ -2,7 +2,7 @@
 # Builds and tests LucidOSD inside a platform container. Invoked by
 # scripts/container.sh - not intended to be run directly on the host.
 #
-# Usage: run-tests.sh <linux|windows> [--build-only]
+# Usage: run-tests.sh <linux|wayland|windows> [--build-only]
 #
 # Results (binaries, logs and screenshots) are written to
 # /src/build/<platform>/.
@@ -27,7 +27,7 @@ fi
 
 # A white (non-black) root window lets the visual tests spot an opaque box
 # drawn around the text (e.g. per-pixel alpha being ignored)
-start_xvfb -wr
+start_display -wr
 
 FAILED=0
 
@@ -201,6 +201,7 @@ text_height() {
 log "HiDPI test (192 DPI)"
 case $PLATFORM in
 linux) echo 'Xft.dpi: 192' | xrdb -merge ;;
+wayland) swaymsg -q output HEADLESS-1 scale 2 ;;
 windows)
     wine reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD \
         /d 192 /f >/dev/null 2>&1
@@ -219,6 +220,7 @@ else
 fi
 case $PLATFORM in
 linux) xrdb -remove ;;
+wayland) swaymsg -q output HEADLESS-1 scale 1 ;;
 windows)
     wine reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD \
         /d 96 /f >/dev/null 2>&1

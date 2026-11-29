@@ -1,5 +1,7 @@
 # Shared helpers for the in-container scripts. Source this after setting
-# PLATFORM (linux|windows) and OUT (directory for build results).
+# PLATFORM (linux|wayland|windows) and OUT (directory for build results).
+# "wayland" is the Linux build, tested against a headless Wayland compositor
+# (sway) instead of an X server.
 #
 # The repository is mounted at /src. It is copied to /work for building so
 # host build products are never touched.
@@ -10,7 +12,7 @@ SCREEN_W=${SCREEN_W:-1280}
 SCREEN_H=${SCREEN_H:-720}
 
 case $PLATFORM in
-linux)
+linux | wayland)
     MAKE_ARGS=()
     EXE=
     RUN=()
@@ -75,11 +77,56 @@ start_xvfb() {
     return 1
 }
 
+# Starts a headless sway (Wayland compositor with layer-shell) with a white
+# background, and sets WAYLAND_DISPLAY. sway refuses to run as root, so it
+# runs as an unprivileged user. Extra arguments are ignored.
+start_sway() {
+    log "Starting sway (headless)"
+    export XDG_RUNTIME_DIR=/tmp/xdg-runtime
+    mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
+    chown 1000:1000 "$XDG_RUNTIME_DIR"
+    printf 'output HEADLESS-1 mode %sx%s bg #FFFFFF solid_color\n' \
+        "$SCREEN_W" "$SCREEN_H" >/tmp/sway.conf
+    WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+        HOME=/tmp setpriv --reuid=1000 --regid=1000 --clear-groups \
+        sway -c /tmp/sway.conf >"$OUT/sway.log" 2>&1 &
+    XVFB_PID=$! # Stopped the same way as Xvfb
+    local socket
+    for _ in $(seq 50); do
+        socket=$(cd "$XDG_RUNTIME_DIR" && ls wayland-* 2>/dev/null |
+            grep -v lock | head -1) || true
+        [[ -n $socket ]] && break
+        sleep 0.2
+    done
+    if [[ -z $socket ]]; then
+        echo "sway failed to start" >&2
+        return 1
+    fi
+    export WAYLAND_DISPLAY=$socket
+    unset DISPLAY
+    sleep 1 # let the background appear
+    SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null |
+        head -1) || true
+    export SWAYSOCK
+}
+
+# Starts the display server for $PLATFORM: sway for wayland, Xvfb
+# otherwise (passing on any arguments)
+start_display() {
+    if [[ $PLATFORM == wayland ]]; then
+        start_sway
+    else
+        start_xvfb "$@"
+    fi
+}
+
 # Saves a screenshot of the whole X display to the given PNG file. While a
 # compositing manager is running (COMPOSITED=1), captures the Composite
 # overlay window it draws into (see capture_overlay.c).
 screenshot() {
-    if [[ ${COMPOSITED:-0} == 1 ]]; then
+    if [[ $PLATFORM == wayland ]]; then
+        grim "$1"
+    elif [[ ${COMPOSITED:-0} == 1 ]]; then
         if [[ ! -x /tmp/capture_overlay ]]; then
             cc -o /tmp/capture_overlay \
                 "$SRC/scripts/in-container/capture_overlay.c" -lX11 -lXcomposite

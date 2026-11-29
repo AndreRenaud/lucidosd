@@ -4,7 +4,7 @@
 OS?=$(shell uname -s)
 
 CFLAGS?=-Wall -Wextra -O2
-HEADERS=lucidosd.h lucidosd_internal.h
+HEADERS=lucidosd.h lucidosd_internal.h lucidosd_linux.h
 CLANG_FORMAT?=clang-format
 EXE=
 
@@ -14,11 +14,21 @@ LFLAGS=-framework Cocoa -framework QuartzCore -framework CoreText
 endif
 
 ifeq ($(OS),Linux)
-PLATFORM_SRC=lucidosd_x11.c
+# X11 is always built; native Wayland (wlr-layer-shell) unless WAYLAND=0
+WAYLAND?=1
 PKG_CONFIG?=pkg-config
-X11_PKGS=x11 xext xrandr xrender xft fontconfig
-CFLAGS+=-pthread $(shell $(PKG_CONFIG) --cflags $(X11_PKGS))
-LFLAGS=-pthread $(shell $(PKG_CONFIG) --libs $(X11_PKGS))
+PLATFORM_SRC=lucidosd_linux.c lucidosd_x11.c
+LINUX_PKGS=x11 xext xrandr xrender xft fontconfig
+ifeq ($(WAYLAND),1)
+LINUX_PKGS+=wayland-client freetype2
+PLATFORM_SRC+=lucidosd_wayland.c gen/wlr-layer-shell-unstable-v1-protocol.c \
+	gen/xdg-shell-protocol.c
+CFLAGS+=-DLUCIDOSD_WAYLAND -Igen
+WAYLAND_SCANNER?=$(shell $(PKG_CONFIG) --variable=wayland_scanner wayland-scanner)
+WAYLAND_PROTOCOLS_DIR?=$(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)
+endif
+CFLAGS+=-pthread $(shell $(PKG_CONFIG) --cflags $(LINUX_PKGS))
+LFLAGS=-pthread $(shell $(PKG_CONFIG) --libs $(LINUX_PKGS))
 endif
 
 ifneq ($(filter Windows Windows_NT,$(OS)),)
@@ -63,12 +73,29 @@ tests/%$(EXE): tests/%.o $(LIB)
 %.o: %.c $(HEADERS)
 	$(CC) -I. -c -o $@ $< $(CFLAGS)
 
+# Wayland protocol code, generated with wayland-scanner. The layer-shell
+# protocol refers to xdg_popup, so xdg-shell's code is needed too.
+gen/%-client-protocol.h: protocols/%.xml
+	@mkdir -p gen
+	$(WAYLAND_SCANNER) client-header $< $@
+
+gen/%-protocol.c: protocols/%.xml
+	@mkdir -p gen
+	$(WAYLAND_SCANNER) private-code $< $@
+
+gen/xdg-shell-protocol.c: $(WAYLAND_PROTOCOLS_DIR)/stable/xdg-shell/xdg-shell.xml
+	@mkdir -p gen
+	$(WAYLAND_SCANNER) private-code $< $@
+
+lucidosd_wayland.o: gen/wlr-layer-shell-unstable-v1-client-protocol.h
+
 format:
-	$(CLANG_FORMAT) -i *.c *.m $(HEADERS) tests/*.c
+	$(CLANG_FORMAT) -i lucidosd*.c *.m example.c $(HEADERS) tests/*.c
 
 clean:
 	rm -f example example.exe *.o tests/*.o \
 		$(patsubst %$(EXE),%,$(TESTS)) $(patsubst %$(EXE),%.exe,$(TESTS)) \
 		$(LIB)
+	rm -rf gen
 
 .PHONY: all tests check clean format

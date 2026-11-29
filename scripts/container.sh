@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Builds and tests LucidOSD for a non-native platform inside a container.
 #
-# Usage: scripts/container.sh <linux|windows> [test|build|screenshot|shell]
+# Usage: scripts/container.sh <linux|wayland|windows> [test|build|screenshot|shell]
+#
+# "wayland" uses the Linux image, but tests against a headless Wayland
+# compositor (sway) instead of an X server.
 #
 #   test        build, then run the API and screenshot tests (default)
 #   build       build only
@@ -19,7 +22,7 @@ PLATFORM=${1:-}
 ACTION=${2:-test}
 
 usage() {
-    sed -n '2,15s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,18s/^# \{0,1\}//p' "$0" >&2
     exit 2
 }
 
@@ -28,8 +31,14 @@ arm64 | aarch64) NATIVE_ARCH=arm64 ;;
 *) NATIVE_ARCH=amd64 ;;
 esac
 
+# The Containerfile (and image) for each platform
+IMAGE_PLATFORM=$PLATFORM
 case $PLATFORM in
 linux) PLATFORM_ARGS=(--platform "linux/$NATIVE_ARCH") ;;
+wayland)
+    PLATFORM_ARGS=(--platform "linux/$NATIVE_ARCH")
+    IMAGE_PLATFORM=linux
+    ;;
 windows) PLATFORM_ARGS=(--platform linux/amd64) ;;
 *) usage ;;
 esac
@@ -55,14 +64,14 @@ if [[ $ACTION == screenshot ]]; then
         exit 2
     fi
     STAGE=desktop
-    IMAGE=lucidosd-$PLATFORM-desktop
+    IMAGE=lucidosd-$IMAGE_PLATFORM-desktop
 else
     STAGE=test
-    IMAGE=lucidosd-$PLATFORM
+    IMAGE=lucidosd-$IMAGE_PLATFORM
 fi
 echo "=== Preparing $IMAGE image ($ENGINE)"
 "$ENGINE" build "${PLATFORM_ARGS[@]}" --target "$STAGE" -t "$IMAGE" \
-    -f "$ROOT/scripts/containers/$PLATFORM.Containerfile" \
+    -f "$ROOT/scripts/containers/$IMAGE_PLATFORM.Containerfile" \
     "$ROOT/scripts/containers"
 
 RUN_ARGS=(--rm "${PLATFORM_ARGS[@]}" -v "$ROOT:/src")

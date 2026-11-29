@@ -5,3 +5,4 @@ liblucidosd.a
 /build/
 /tests/test_api
 /tests/osd_show
+/gen/
