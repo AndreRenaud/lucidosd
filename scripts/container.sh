@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Builds and tests LucidOSD for a non-native platform inside a container.
 #
-# Usage: scripts/container.sh <linux> [test|build|shell]
+# Usage: scripts/container.sh <linux|windows> [test|build|screenshot|shell]
 #
-#   test   build, then run the API and screenshot tests (default)
-#   build  build only
-#   shell  open an interactive shell in the container (repo at /src)
+#   test        build, then run the API and screenshot tests (default)
+#   build       build only
+#   screenshot  capture the README screenshot on a desktop (linux only;
+#               see scripts/screenshots.sh) into docs/screenshots/
+#   shell       open an interactive shell in the container (repo at /src)
 #
 # Uses podman if available, otherwise docker; override with
 # CONTAINER_ENGINE=docker. Results go to build/<platform>/.
@@ -17,7 +19,7 @@ PLATFORM=${1:-}
 ACTION=${2:-test}
 
 usage() {
-    sed -n '2,13s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,15s/^# \{0,1\}//p' "$0" >&2
     exit 2
 }
 
@@ -28,6 +30,7 @@ esac
 
 case $PLATFORM in
 linux) PLATFORM_ARGS=(--platform "linux/$NATIVE_ARCH") ;;
+windows) PLATFORM_ARGS=(--platform linux/amd64) ;;
 *) usage ;;
 esac
 
@@ -43,9 +46,22 @@ if [[ -z $ENGINE ]]; then
     fi
 fi
 
-IMAGE=lucidosd-$PLATFORM
+# Screenshots need the (larger) desktop image; everything else uses the
+# test image
+if [[ $ACTION == screenshot ]]; then
+    if [[ $PLATFORM != linux ]]; then
+        echo "Container screenshots are linux only - Windows screenshots" \
+            "come from GitHub Actions (scripts/screenshots.sh windows)" >&2
+        exit 2
+    fi
+    STAGE=desktop
+    IMAGE=lucidosd-$PLATFORM-desktop
+else
+    STAGE=test
+    IMAGE=lucidosd-$PLATFORM
+fi
 echo "=== Preparing $IMAGE image ($ENGINE)"
-"$ENGINE" build "${PLATFORM_ARGS[@]}" -t "$IMAGE" \
+"$ENGINE" build "${PLATFORM_ARGS[@]}" --target "$STAGE" -t "$IMAGE" \
     -f "$ROOT/scripts/containers/$PLATFORM.Containerfile" \
     "$ROOT/scripts/containers"
 
@@ -57,6 +73,10 @@ test) exec "$ENGINE" run "${RUN_ARGS[@]}" "$IMAGE" "$RUNNER" "$PLATFORM" ;;
 build)
     exec "$ENGINE" run "${RUN_ARGS[@]}" "$IMAGE" "$RUNNER" "$PLATFORM" \
         --build-only
+    ;;
+screenshot)
+    exec "$ENGINE" run "${RUN_ARGS[@]}" "$IMAGE" \
+        /src/scripts/in-container/screenshot.sh "$PLATFORM"
     ;;
 shell) exec "$ENGINE" run -it "${RUN_ARGS[@]}" -w /src "$IMAGE" bash ;;
 *) usage ;;

@@ -1,0 +1,43 @@
+# Builds and tests LucidOSD on a real Windows desktop, and captures the
+# README screenshot (fetch it with scripts/screenshots.sh windows).
+name: Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: make mingw-w64-x86_64-gcc
+
+      - name: Build
+        run: make OS=Windows CC=gcc all tests
+
+      - name: API tests
+        run: ./tests/test_api.exe
+
+      - name: Screenshot
+        if: always()
+        shell: pwsh
+        run: ./scripts/windows/screenshot.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-screenshot
+          path: |
+            docs/screenshots/windows.png
+            build/windows-screenshot/
+          if-no-files-found: ignore

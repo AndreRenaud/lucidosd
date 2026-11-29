@@ -2,77 +2,32 @@
 # Builds and tests LucidOSD inside a platform container. Invoked by
 # scripts/container.sh - not intended to be run directly on the host.
 #
-# Usage: run-tests.sh <linux> [--build-only]
+# Usage: run-tests.sh <linux|windows> [--build-only]
 #
-# The repository is mounted at /src. It is copied to /work for building so
-# host build products are never touched; results (binaries, logs and
-# screenshots) are written to /src/build/<platform>/.
+# Results (binaries, logs and screenshots) are written to
+# /src/build/<platform>/.
 
 set -euo pipefail
 
 PLATFORM=${1:?platform required}
 BUILD_ONLY=${2:-}
 
-SRC=/src
-WORK=/work
-OUT=$SRC/build/$PLATFORM
-SCREEN_W=1280
-SCREEN_H=720
+OUT=/src/build/$PLATFORM
+# shellcheck source=common.sh
+source "$(dirname "$0")/common.sh"
+trap 'fix_ownership "$SRC/build"' EXIT
 
-case $PLATFORM in
-linux)
-    MAKE_ARGS=()
-    EXE=
-    RUN=()
-    ;;
-*)
-    echo "Unknown platform: $PLATFORM" >&2
-    exit 2
-    ;;
-esac
-
-log() { printf '\n=== %s\n' "$*"; }
-
-fix_ownership() {
-    # Give results back to the owner of the source tree (matters for
-    # rootful docker; harmless under rootless podman)
-    chown -R "$(stat -c %u:%g "$SRC")" "$SRC/build" 2>/dev/null || true
-}
-trap fix_ownership EXIT
-
-rm -rf "$OUT" "$WORK"
-mkdir -p "$OUT/bin" "$OUT/screenshots" "$WORK"
-
-log "Copying sources"
-tar -C "$SRC" \
-    --exclude=./.git --exclude=./build --exclude=./RoundWindow \
-    --exclude='*.o' --exclude='*.a' --exclude=./example \
-    --exclude=./tests/test_api --exclude=./tests/osd_show \
-    -cf - . | tar -C "$WORK" -xf -
-cd "$WORK"
-
-log "Building ($PLATFORM)"
-make "${MAKE_ARGS[@]}" all tests 2>&1 | tee "$OUT/build.log"
-cp "example$EXE" "tests/test_api$EXE" "tests/osd_show$EXE" "$OUT/bin/"
+build_sources
+mkdir -p "$OUT/screenshots"
 
 if [[ $BUILD_ONLY == --build-only ]]; then
     log "Build OK - binaries in build/$PLATFORM/bin"
     exit 0
 fi
 
-log "Starting Xvfb"
-export DISPLAY=:99
-Xvfb "$DISPLAY" -screen 0 "${SCREEN_W}x${SCREEN_H}x24" -br -nolisten tcp \
-    >"$OUT/xvfb.log" 2>&1 &
-XVFB_PID=$!
-for _ in $(seq 50); do
-    xdpyinfo >/dev/null 2>&1 && break
-    sleep 0.1
-done
-xdpyinfo >/dev/null 2>&1 || {
-    echo "Xvfb failed to start" >&2
-    exit 1
-}
+# A white (non-black) root window lets the visual tests spot an opaque box
+# drawn around the text (e.g. per-pixel alpha being ignored)
+start_xvfb -wr
 
 FAILED=0
 
@@ -86,15 +41,15 @@ if ! grep -q '^# all .* checks passed' "$OUT/test_api.log"; then
     FAILED=1
 fi
 
-# Counts the pixels of a screenshot (optionally cropped) that match the
-# test colour (pure red), allowing for antialiasing.
-count_red() {
-    local image=$1 crop=${2:-}
+# Counts the pixels of a screenshot (optionally cropped) that match a
+# colour, allowing for antialiasing.
+count_color() {
+    local color=$1 image=$2 crop=${3:-}
     local args=("$image")
     [[ -n $crop ]] && args+=(-crop "$crop" +repage)
-    convert "${args[@]}" -fuzz 25% \
-        -fill black +opaque '#FF0000' -fill white -opaque '#FF0000' \
-        -colorspace gray -format '%[fx:int(mean*w*h+0.5)]' info:
+    # Matching pixels become transparent; count them via the alpha mask
+    convert "${args[@]}" -alpha opaque -fuzz 25% -transparent "$color" \
+        -alpha extract -negate -format '%[fx:int(mean*w*h+0.5)]' info:
 }
 
 log "Visual tests (screenshots in build/$PLATFORM/screenshots)"
@@ -107,21 +62,34 @@ while IFS= read -r line <&"${OSD[0]}"; do
     case $line in
     SHOWN*)
         read -r _ idx name <<<"$line"
-        sleep 0.5 # let the X server settle
+        sleep 0.5 # let the X server / Wine settle
         shot="$OUT/screenshots/$idx-$name.png"
-        xwd -root -silent | convert xwd:- "png:$shot"
+        screenshot "$shot"
         shots+=("$shot")
 
         col=$((idx % 3))
         row=$((idx / 3))
         crop="${cell_w}x${cell_h}+$((col * cell_w))+$((row * cell_h))"
-        inside=$(count_red "$shot" "$crop")
-        total=$(count_red "$shot")
+        inside=$(count_color '#FF0000' "$shot" "$crop")
+        total=$(count_color '#FF0000' "$shot")
+        black=$(count_color '#000000' "$shot")
         # Most text pixels must be in the expected ninth of the screen
         if ((inside > 200 && inside * 100 >= total * 95)); then
             echo "ok - $name: $inside/$total text pixels in expected region"
         else
             echo "not ok - $name: $inside/$total text pixels in expected region"
+            FAILED=1
+        fi
+        # Only the text should be drawn - no box around it
+        if ((black * 10 < total)); then
+            echo "ok - $name: no background box ($black black pixels)"
+        elif [[ $PLATFORM == windows ]]; then
+            # Wine on Xvfb ignores per-pixel alpha on layered windows (and
+            # window regions on them), so it always draws a black box
+            echo "ok - $name: background box drawn ($black black pixels)" \
+                "# TODO known Wine limitation"
+        else
+            echo "not ok - $name: background box drawn ($black black pixels)"
             FAILED=1
         fi
         echo >&"${OSD[1]}"
@@ -138,8 +106,8 @@ done
 wait "$OSD_PID" 2>/dev/null || FAILED=1
 
 if ((${#shots[@]} > 0)); then
-    convert "${shots[@]}" -background black -compose lighten -flatten \
-        "$OUT/screenshots/all-positions.png"
+    montage "${shots[@]}" -tile 3x3 -geometry 426x240+2+2 \
+        -background black "$OUT/screenshots/all-positions.png"
 fi
 if ((${#shots[@]} != 9)); then
     echo "not ok - expected 9 screenshots, got ${#shots[@]}"

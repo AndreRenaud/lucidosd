@@ -1,6 +1,10 @@
 # Linux (X11) build & test environment for LucidOSD.
 # Runs natively on the host architecture.
-FROM docker.io/library/debian:bookworm-slim
+#
+# Stages:
+#   test     build tools, Xvfb and screenshot tools (used by the tests)
+#   desktop  test + an XFCE desktop, for README screenshots
+FROM docker.io/library/debian:bookworm-slim AS test
 
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -8,4 +12,13 @@ RUN apt-get update && \
         libx11-dev libxext-dev libxft-dev \
         fonts-dejavu-core \
         xvfb x11-apps x11-utils imagemagick && \
+    rm -rf /var/lib/apt/lists/*
+
+FROM test AS desktop
+
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        xfce4-panel xfwm4 xfdesktop4 xfconf dbus-x11 \
+        desktop-base elementary-xfce-icon-theme adwaita-icon-theme \
+        fonts-dejavu && \
     rm -rf /var/lib/apt/lists/*

@@ -1,0 +1,33 @@
+# Builds and tests LucidOSD on macOS, and captures the README screenshot
+# (fetch it with scripts/screenshots.sh macos).
+name: macOS
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: make all tests
+
+      - name: API tests
+        run: ./tests/test_api
+
+      - name: Screenshot
+        if: always()
+        run: scripts/screenshots.sh --local macos
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-screenshot
+          path: |
+            docs/screenshots/macos.png
+            build/macos-screenshot/
+          if-no-files-found: ignore

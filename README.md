@@ -10,19 +10,44 @@ A modern, cross-platform library for creating on-screen display (OSD) text overl
 - **Lightweight**: Minimal resource usage and dependencies
 - **Easy Integration**: Simple API for quick implementation
 
+## Screenshots
+
+<table>
+  <tr>
+    <th>Linux (X11, XFCE)</th>
+    <th>Windows</th>
+    <th>macOS</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/linux.png" width="260" alt="LucidOSD on Linux"></td>
+    <td><img src="docs/screenshots/windows.png" width="260" alt="LucidOSD on Windows"></td>
+    <td><img src="docs/screenshots/macos.png" width="260" alt="LucidOSD on macOS"></td>
+  </tr>
+</table>
+
+The screenshots are taken by the GitHub Actions workflows. Run
+`scripts/screenshots.sh` to fetch them for the current (pushed) commit, or
+`scripts/screenshots.sh --local` to capture them on this machine.
+
 ## Supported Platforms
 
 - **Windows** - Native Win32 API support
 - **macOS** - Cocoa framework integration
-- **Linux** - X11 and Wayland support
+- **Linux** - X11 (Wayland via XWayland; native Wayland support is planned)
 
 ## Quick Start
 
-### Building on macOS
+### Building
 
 ```bash
-make
+make            # macOS or Linux
 ./example
+```
+
+To cross-compile for Windows with mingw-w64:
+
+```bash
+make OS=Windows CC=x86_64-w64-mingw32-gcc
 ```
 
 ### Basic Usage
@@ -96,11 +121,15 @@ int main() {
 ## Project Structure
 
 - `lucidosd.h` - Public C API header
-- `lucidosd_cocoa.m` - macOS Cocoa implementation  
-- `lucidosd_cocoa.h` - macOS-specific headers
+- `lucidosd_cocoa.m` - macOS Cocoa implementation
+- `lucidosd_x11.c` - Linux X11 implementation
+- `lucidosd_win32.c` - Windows Win32 implementation
+- `lucidosd_internal.h` - Helpers shared between the implementations
 - `example.c` - Example application demonstrating the API
+- `tests/` - API tests (`test_api.c`) and a visual test driver (`osd_show.c`)
+- `scripts/` - Container builds/tests and screenshot scripts (see Testing)
+- `.github/workflows/` - CI for Linux, Windows and macOS
 - `Makefile` - Build configuration
-- `RoundWindow/` - Alternative window implementation (experimental)
 - `LICENSE` - Project license
 
 ## Building from Source
@@ -113,12 +142,12 @@ int main() {
 
 **Linux:**
 - GCC or Clang
-- X11 development libraries
+- X11, Xext (Shape), Xft and fontconfig development libraries
+  (Debian/Ubuntu: `libx11-dev libxext-dev libxft-dev`)
 - pkg-config
 
 **Windows:**
-- Visual Studio or MinGW
-- Windows SDK
+- MinGW-w64 (native via MSYS2, or as a cross-compiler)
 
 ### Compilation
 
@@ -133,6 +162,20 @@ make
 # Run example
 ./example
 ```
+
+## Testing
+
+```bash
+make check                          # API tests on this machine (needs a display)
+scripts/container.sh linux test     # Linux build + tests in a container (Xvfb)
+scripts/container.sh windows test   # Windows cross-build + tests under Wine
+scripts/test-all.sh                 # all of the above
+```
+
+The container scripts use podman (or docker) and write logs and screenshots
+to `build/<platform>/`. Wine can't show per-pixel transparency, so the Windows
+container draws a black box behind the text; the Windows GitHub Actions
+workflow tests on a real Windows desktop instead.
 
 ## API Documentation
 

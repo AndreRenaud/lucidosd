@@ -1,0 +1,32 @@
+# Builds and tests LucidOSD on Linux (X11) in the same container used
+# locally, and captures the README screenshot on an XFCE desktop (fetch it
+# with scripts/screenshots.sh linux).
+name: Linux
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test
+        run: scripts/container.sh linux test
+
+      - name: Screenshot
+        if: always()
+        run: scripts/screenshots.sh --local linux
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-screenshot
+          path: |
+            docs/screenshots/linux.png
+            build/linux-screenshot/
+            build/linux/
+          if-no-files-found: ignore

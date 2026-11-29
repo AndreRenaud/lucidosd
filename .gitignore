@@ -1,6 +1,7 @@
 example
 *.o
 liblucidosd.a
+*.exe
 /build/
 /tests/test_api
 /tests/osd_show
