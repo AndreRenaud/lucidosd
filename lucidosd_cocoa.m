@@ -373,6 +373,8 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size)
 int lucidosd_text(const char *message, lucidosd_position_t pos,
                   int duration_ms)
 {
+    (void)duration_ms; // TODO: not yet implemented
+
     if (!g_appDelegate) {
         return -1; // AppDelegate not initialized
     }

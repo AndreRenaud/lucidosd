@@ -1,31 +1,61 @@
+# Platform selection (Darwin or Linux)
 OS?=$(shell uname -s)
 
-SOURCES=example.c
+CFLAGS?=-Wall -Wextra -O2
+HEADERS=lucidosd.h lucidosd_internal.h
+CLANG_FORMAT?=clang-format
+
 ifeq ($(OS),Darwin)
-SOURCES += lucidosd_cocoa.m
-OBJECTS += lucidosd_cocoa.o
+PLATFORM_SRC=lucidosd_cocoa.m
 LFLAGS=-framework Cocoa -framework QuartzCore -framework CoreText
 endif
 
-HEADERS=lucidosd.h
-CLANG_FORMAT?=clang-format
+ifeq ($(OS),Linux)
+PLATFORM_SRC=lucidosd_x11.c
+PKG_CONFIG?=pkg-config
+X11_PKGS=x11 xext xft fontconfig
+CFLAGS+=$(shell $(PKG_CONFIG) --cflags $(X11_PKGS))
+LFLAGS=$(shell $(PKG_CONFIG) --libs $(X11_PKGS))
+endif
 
-example: liblucidosd.a example.o
-	$(CC) -o $@ example.o liblucidosd.a $(LFLAGS)
+ifeq ($(PLATFORM_SRC),)
+$(error Unsupported platform '$(OS)' - set OS=Darwin or Linux)
+endif
 
-liblucidosd.a: $(OBJECTS)
-	ar rcs $@ $^
+PLATFORM_OBJ=$(patsubst %.c,%.o,$(PLATFORM_SRC:.m=.o))
+LIB=liblucidosd.a
+PROGRAMS=example
+TESTS=tests/test_api tests/osd_show
 
-%.o: %.m
+all: $(LIB) $(PROGRAMS)
+
+tests: $(TESTS)
+
+# Runs the API test suite (needs a display)
+check: tests
+	./tests/test_api
+
+# Start from an empty archive so objects from another platform never linger
+$(LIB): $(PLATFORM_OBJ)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+example: example.o $(LIB)
+	$(CC) -o $@ $^ $(LFLAGS)
+
+tests/%: tests/%.o $(LIB)
+	$(CC) -o $@ $^ $(LFLAGS)
+
+%.o: %.m $(HEADERS)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
-%.o: %.c
-	$(CC) -c -o $@ $< $(CFLAGS)
+%.o: %.c $(HEADERS)
+	$(CC) -I. -c -o $@ $< $(CFLAGS)
 
 format:
-	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS)
+	$(CLANG_FORMAT) -i *.c *.m $(HEADERS) tests/*.c
 
 clean:
-	rm -f example *.o
+	rm -f example *.o tests/*.o $(TESTS) $(LIB)
 
-.PHONY: clean format
+.PHONY: all tests check clean format

@@ -2,11 +2,11 @@
 #include <stdio.h>
 #include <unistd.h>
 
-int main(int argc, const char *argv[])
+int main(void)
 {
-    // Initialize LucidOSD with green color, Monaco font, size 56
-    uint32_t green_color = 0xFF0000A0; // semi-transparenet red
-    int result = lucidosd_init(green_color, "Monaco", 56.0);
+    // Initialize LucidOSD with red color, Monaco font, size 56
+    uint32_t red_color = 0xFF0000A0; // semi-transparent red
+    int result = lucidosd_init(red_color, "Monaco", 56.0);
 
     if (result != 0) {
         printf("Failed to initialize LucidOSD: %d\n", result);
