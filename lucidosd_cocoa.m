@@ -1,34 +1,37 @@
+// macOS (Cocoa) backend for LucidOSD.
+//
+// The OSD is a borderless, click-through window at status-bar level that
+// appears on every Space and over full-screen apps. Its content view is
+// filled with the text colour and masked to the outline of the text.
+//
+// Threading: AppKit may only be used from the main thread.
+// - lucidosd_text() may be called from any thread. On the main thread the
+//   OSD is updated immediately; from another thread the update is queued to
+//   the main thread and the call returns straight away (it never blocks, so
+//   it can't deadlock against a busy main thread).
+// - lucidosd_init() and lucidosd_cleanup() run on the main thread. From
+//   another thread they are handed to the main thread when the application
+//   is running its event loop ([NSApp run]); otherwise they return -5.
+//
+// When the host application doesn't run an event loop (e.g. a command line
+// tool), LucidOSD processes pending events itself on each main-thread call.
+
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
+#import <os/lock.h>
 
-#import "lucidosd.h"
+#import "lucidosd_internal.h"
 
-// Custom window class that cannot accept focus
-@interface NonFocusableWindow : NSWindow
+#if !__has_feature(objc_arc)
+#error "lucidosd_cocoa.m must be compiled with -fobjc-arc"
+#endif
+
+// Window that never takes keyboard focus
+@interface LucidOSDWindow : NSWindow
 @end
 
-@interface LucidOSDAppDelegate : NSObject <NSApplicationDelegate>
-@property(strong) NonFocusableWindow *window;
-@property(strong) NSView *contentView;
-@property(strong) NSString *currentText;
-@property(assign) double fontSize;
-@property(strong) NSFont *monospaceFont;
-@property(assign) CGFloat padding;
-
-- (void)settext:(NSString *)newText;
-- (void)settext:(NSString *)newText position:(lucidosd_position_t)pos;
-- (NSPoint)calculateWindowOrigin:(lucidosd_position_t)pos
-                     windowWidth:(CGFloat)windowWidth
-                    windowHeight:(CGFloat)windowHeight;
-- (void)createWindowWithColor:(NSColor *)backgroundColor alpha:(CGFloat)alpha;
-
-@end
-
-// Global instance of LucidOSDAppDelegate for C API access
-static LucidOSDAppDelegate *g_appDelegate = nil;
-
-@implementation NonFocusableWindow
+@implementation LucidOSDWindow
 
 - (BOOL)canBecomeKeyWindow
 {
@@ -42,155 +45,96 @@ static LucidOSDAppDelegate *g_appDelegate = nil;
 
 @end
 
-@implementation LucidOSDAppDelegate
+@interface LucidOSDController : NSObject
+@property(strong) LucidOSDWindow *window;
+@property(strong) NSView *contentView;
+@property(strong) NSFont *font;
 
-- (NSPoint)calculateWindowOrigin:(lucidosd_position_t)pos
-                     windowWidth:(CGFloat)windowWidth
-                    windowHeight:(CGFloat)windowHeight
+- (instancetype)initWithColor:(NSColor *)color
+                        alpha:(CGFloat)alpha
+                         font:(NSFont *)font;
+- (void)showText:(NSString *)text position:(lucidosd_position_t)pos;
+- (void)close;
+@end
+
+// The current OSD. Only modified on the main thread, but read from any
+// thread, so access is guarded by g_lock.
+static LucidOSDController *g_osd = nil;
+static os_unfair_lock g_lock = OS_UNFAIR_LOCK_INIT;
+
+static LucidOSDController *current_osd(void)
 {
-    NSRect screenFrame = [[NSScreen mainScreen] visibleFrame];
-    CGFloat margin = 50; // Margin from screen edges
+    os_unfair_lock_lock(&g_lock);
+    LucidOSDController *osd = g_osd;
+    os_unfair_lock_unlock(&g_lock);
+    return osd;
+}
 
-    NSPoint origin;
+static void set_current_osd(LucidOSDController *osd)
+{
+    os_unfair_lock_lock(&g_lock);
+    g_osd = osd;
+    os_unfair_lock_unlock(&g_lock);
+}
 
-    switch (pos) {
-    case OSD_TOP_LEFT:
-        origin.x = screenFrame.origin.x + margin;
-        origin.y = screenFrame.origin.y + screenFrame.size.height -
-                   windowHeight - margin;
-        break;
+@implementation LucidOSDController
 
-    case OSD_TOP_CENTER:
-        origin.x =
-            screenFrame.origin.x + (screenFrame.size.width - windowWidth) / 2;
-        origin.y = screenFrame.origin.y + screenFrame.size.height -
-                   windowHeight - margin;
-        break;
+- (instancetype)initWithColor:(NSColor *)color
+                        alpha:(CGFloat)alpha
+                         font:(NSFont *)font
+{
+    self = [super init];
+    if (!self) {
+        return nil;
+    }
+    self.font = font;
 
-    case OSD_TOP_RIGHT:
-        origin.x = screenFrame.origin.x + screenFrame.size.width -
-                   windowWidth - margin;
-        origin.y = screenFrame.origin.y + screenFrame.size.height -
-                   windowHeight - margin;
-        break;
+    self.window =
+        [[LucidOSDWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1, 1)
+                                          styleMask:NSWindowStyleMaskBorderless
+                                            backing:NSBackingStoreBuffered
+                                              defer:NO];
+    if (!self.window) {
+        return nil;
+    }
+    self.window.releasedWhenClosed = NO;
+    self.window.backgroundColor = [NSColor clearColor];
+    self.window.opaque = NO;
+    self.window.hasShadow = YES;
+    self.window.alphaValue = alpha;
+    self.window.ignoresMouseEvents = YES;
 
-    case OSD_MIDDLE_LEFT:
-        origin.x = screenFrame.origin.x + margin;
-        origin.y = screenFrame.origin.y +
-                   (screenFrame.size.height - windowHeight) / 2;
-        break;
+    // Above normal and floating windows, on every Space, and over
+    // full-screen apps
+    self.window.level = NSStatusWindowLevel;
+    self.window.collectionBehavior =
+        NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorFullScreenAuxiliary |
+        NSWindowCollectionBehaviorStationary |
+        NSWindowCollectionBehaviorIgnoresCycle;
 
-    case OSD_MIDDLE_CENTER:
-        origin.x =
-            screenFrame.origin.x + (screenFrame.size.width - windowWidth) / 2;
-        origin.y = screenFrame.origin.y +
-                   (screenFrame.size.height - windowHeight) / 2;
-        break;
+    self.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
+    self.contentView.wantsLayer = YES;
+    self.contentView.layer.backgroundColor = color.CGColor;
+    self.window.contentView = self.contentView;
 
-    case OSD_MIDDLE_RIGHT:
-        origin.x = screenFrame.origin.x + screenFrame.size.width -
-                   windowWidth - margin;
-        origin.y = screenFrame.origin.y +
-                   (screenFrame.size.height - windowHeight) / 2;
-        break;
+    return self;
+}
 
-    case OSD_BOTTOM_LEFT:
-        origin.x = screenFrame.origin.x + margin;
-        origin.y = screenFrame.origin.y + margin;
-        break;
-
-    case OSD_BOTTOM_CENTER:
-        origin.x =
-            screenFrame.origin.x + (screenFrame.size.width - windowWidth) / 2;
-        origin.y = screenFrame.origin.y + margin;
-        break;
-
-    case OSD_BOTTOM_RIGHT:
-        origin.x = screenFrame.origin.x + screenFrame.size.width -
-                   windowWidth - margin;
-        origin.y = screenFrame.origin.y + margin;
-        break;
-
-    default:
-        // Default to center
-        origin.x =
-            screenFrame.origin.x + (screenFrame.size.width - windowWidth) / 2;
-        origin.y = screenFrame.origin.y +
-                   (screenFrame.size.height - windowHeight) / 2;
-        break;
+// Builds a path containing the outlines of every glyph in frame
+static CGPathRef create_glyph_path(CTFrameRef frame, CGPoint frame_origin)
+{
+    CGMutablePathRef path = CGPathCreateMutable();
+    CFArrayRef lines = CTFrameGetLines(frame);
+    CFIndex line_count = CFArrayGetCount(lines);
+    if (line_count == 0) {
+        return path;
     }
 
-    return origin;
-}
+    CGPoint origins[line_count];
+    CTFrameGetLineOrigins(frame, CFRangeMake(0, 0), origins);
 
-- (void)settext:(NSString *)newText
-{
-    [self settext:newText position:OSD_MIDDLE_CENTER];
-}
-
-- (void)settext:(NSString *)newText position:(lucidosd_position_t)pos
-{
-    self.currentText = newText;
-
-    // Calculate new text size
-    NSDictionary *attributes = @{NSFontAttributeName : self.monospaceFont};
-    NSSize textSize = [newText sizeWithAttributes:attributes];
-
-    // Calculate new window size
-    CGFloat windowWidth = textSize.width + (self.padding * 2);
-    CGFloat windowHeight = textSize.height + (self.padding * 2);
-
-    // Calculate window position based on position parameter
-    NSPoint windowOrigin = [self calculateWindowOrigin:pos
-                                           windowWidth:windowWidth
-                                          windowHeight:windowHeight];
-
-    // Resize and reposition the window
-    NSRect newWindowRect =
-        NSMakeRect(windowOrigin.x, windowOrigin.y, windowWidth, windowHeight);
-    [self.window setFrame:newWindowRect display:YES];
-
-    // Resize content view
-    [self.contentView setFrame:NSMakeRect(0, 0, windowWidth, windowHeight)];
-
-    // Create new text-shaped mask
-    [self updateTextMask:newText
-                withSize:textSize
-             windowWidth:windowWidth
-            windowHeight:windowHeight];
-}
-
-- (void)updateTextMask:(NSString *)text
-              withSize:(NSSize)textSize
-           windowWidth:(CGFloat)windowWidth
-          windowHeight:(CGFloat)windowHeight
-{
-    // Create text-shaped mask using Core Text
-    CAShapeLayer *textMask = [CAShapeLayer layer];
-
-    // Create attributed string
-    NSDictionary *attributes = @{NSFontAttributeName : self.monospaceFont};
-    NSAttributedString *attributedString =
-        [[NSAttributedString alloc] initWithString:text
-                                        attributes:attributes];
-
-    // Create text path
-    CGMutablePathRef textPath = CGPathCreateMutable();
-    CTFramesetterRef framesetter = CTFramesetterCreateWithAttributedString(
-        (__bridge CFAttributedStringRef)attributedString);
-
-    // Create a path for the text frame
-    CGRect textRect = CGRectMake(self.padding, self.padding, textSize.width,
-                                 textSize.height);
-    CGPathRef framePath = CGPathCreateWithRect(textRect, NULL);
-    CTFrameRef frame = CTFramesetterCreateFrame(
-        framesetter, CFRangeMake(0, 0), framePath, NULL);
-
-    CFArrayRef lines = CTFrameGetLines(frame);
-    CGPoint lineOrigins[CFArrayGetCount(lines)];
-    CTFrameGetLineOrigins(frame, CFRangeMake(0, 0), lineOrigins);
-
-    for (CFIndex i = 0; i < CFArrayGetCount(lines); i++) {
+    for (CFIndex i = 0; i < line_count; i++) {
         CTLineRef line = CFArrayGetValueAtIndex(lines, i);
         CFArrayRef runs = CTLineGetGlyphRuns(line);
 
@@ -198,176 +142,198 @@ static LucidOSDAppDelegate *g_appDelegate = nil;
             CTRunRef run = CFArrayGetValueAtIndex(runs, j);
             CTFontRef font = CFDictionaryGetValue(CTRunGetAttributes(run),
                                                   kCTFontAttributeName);
-
-            CFIndex glyphCount = CTRunGetGlyphCount(run);
-            CGGlyph glyphs[glyphCount];
-            CGPoint positions[glyphCount];
-
+            CFIndex glyph_count = CTRunGetGlyphCount(run);
+            if (glyph_count == 0) {
+                continue;
+            }
+            CGGlyph glyphs[glyph_count];
+            CGPoint positions[glyph_count];
             CTRunGetGlyphs(run, CFRangeMake(0, 0), glyphs);
             CTRunGetPositions(run, CFRangeMake(0, 0), positions);
 
-            for (CFIndex k = 0; k < glyphCount; k++) {
-                CGPathRef glyphPath =
+            for (CFIndex k = 0; k < glyph_count; k++) {
+                CGPathRef glyph_path =
                     CTFontCreatePathForGlyph(font, glyphs[k], NULL);
-                if (glyphPath) {
-                    // Adjust Y coordinate to account for padding and proper
-                    // text positioning
-                    CGFloat adjustedY = self.padding +
-                                        (textSize.height - self.fontSize) +
-                                        lineOrigins[i].y + positions[k].y;
-                    CGPoint glyphPosition = CGPointMake(
-                        lineOrigins[i].x + positions[k].x + self.padding,
-                        adjustedY);
-                    CGAffineTransform transform =
-                        CGAffineTransformMakeTranslation(glyphPosition.x,
-                                                         glyphPosition.y);
-                    CGPathAddPath(textPath, &transform, glyphPath);
-                    CGPathRelease(glyphPath);
+                if (!glyph_path) {
+                    continue;
                 }
+                // Line origins are relative to the frame's origin, and glyph
+                // positions are relative to the line origin
+                CGAffineTransform t = CGAffineTransformMakeTranslation(
+                    frame_origin.x + origins[i].x + positions[k].x,
+                    frame_origin.y + origins[i].y + positions[k].y);
+                CGPathAddPath(path, &t, glyph_path);
+                CGPathRelease(glyph_path);
             }
         }
     }
+    return path;
+}
 
-    // Apply the new mask
-    textMask.path = textPath;
-    self.contentView.layer.mask = textMask;
+- (void)showText:(NSString *)text position:(lucidosd_position_t)pos
+{
+    NSAttributedString *string = [[NSAttributedString alloc]
+        initWithString:text
+            attributes:@{NSFontAttributeName : self.font}];
+    CTFramesetterRef framesetter = CTFramesetterCreateWithAttributedString(
+        (__bridge CFAttributedStringRef)string);
 
-    // Cleanup
-    CGPathRelease(textPath);
-    CGPathRelease(framePath);
+    // Let Core Text size the (possibly multi-line) text
+    CGSize text_size = CTFramesetterSuggestFrameSizeWithConstraints(
+        framesetter, CFRangeMake(0, 0), NULL,
+        CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX), NULL);
+    CGFloat line_height =
+        ceil(self.font.ascender - self.font.descender + self.font.leading);
+    text_size.width = ceil(text_size.width);
+    text_size.height = MAX(ceil(text_size.height), line_height);
+
+    CGFloat pad = LUCIDOSD_PADDING;
+    CGFloat win_w = text_size.width + pad * 2;
+    CGFloat win_h = text_size.height + pad * 2;
+
+    CGRect text_rect = CGRectMake(pad, pad, text_size.width, text_size.height);
+    CGPathRef frame_path = CGPathCreateWithRect(text_rect, NULL);
+    CTFrameRef frame = CTFramesetterCreateFrame(
+        framesetter, CFRangeMake(0, 0), frame_path, NULL);
+    CGPathRef glyph_path = create_glyph_path(frame, text_rect.origin);
+
+    // Place the window on the primary screen (the one with the menu bar),
+    // avoiding the menu bar and Dock. lucidosd_place works top-down, while
+    // Cocoa's y axis points up.
+    NSScreen *screen = [NSScreen screens].firstObject;
+    NSRect area = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1024, 768);
+    int x, y_down;
+    lucidosd_place(pos, 0, 0, (int)area.size.width, (int)area.size.height,
+                   (int)win_w, (int)win_h, &x, &y_down);
+    NSRect win_rect =
+        NSMakeRect(area.origin.x + x,
+                   area.origin.y + area.size.height - y_down - win_h, win_w,
+                   win_h);
+
+    [self.window setFrame:win_rect display:NO];
+    self.contentView.frame = NSMakeRect(0, 0, win_w, win_h);
+
+    CAShapeLayer *mask = [CAShapeLayer layer];
+    mask.path = glyph_path;
+    self.contentView.layer.mask = mask;
+    [self.window display];
+    [self.window orderFrontRegardless];
+
+    CGPathRelease(glyph_path);
     CFRelease(frame);
+    CGPathRelease(frame_path);
     CFRelease(framesetter);
 }
 
-- (void)applicationDidFinishLaunching:(NSNotification *)notification
+- (void)close
 {
-    // This method is called when the app finishes launching
-    // All initialization is now handled through the C API lucidosd_init
-    // function
-}
-
-- (void)createWindowWithColor:(NSColor *)backgroundColor alpha:(CGFloat)alpha
-{
-    // Create initial window with minimal size (will be resized by settext)
-    NSRect windowRect = NSMakeRect(100, 100, 100, 100);
-    NSUInteger windowStyle = NSWindowStyleMaskBorderless;
-
-    self.window =
-        [[NonFocusableWindow alloc] initWithContentRect:windowRect
-                                              styleMask:windowStyle
-                                                backing:NSBackingStoreBuffered
-                                                  defer:NO];
-
-    // Make the window background transparent
-    [self.window setBackgroundColor:[NSColor clearColor]];
-    [self.window setOpaque:NO];
-    [self.window setHasShadow:YES];
-    [self.window setAlphaValue:alpha];
-
-    // Make window non-focusable and click-through
-    [self.window setLevel:NSFloatingWindowLevel];
-    [self.window setIgnoresMouseEvents:YES];
-
-    // Create a content view (will be resized by settext)
-    self.contentView =
-        [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
-    [self.contentView setWantsLayer:YES];
-    self.contentView.layer.backgroundColor = backgroundColor.CGColor;
-
-    [self.window setContentView:self.contentView];
-    [self.window setTitle:@"LucidOSD Window"];
-    [self.window makeKeyAndOrderFront:nil];
-}
-
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app
-{
-    return YES;
+    [self.window orderOut:nil];
+    [self.window close];
+    self.window = nil;
+    self.contentView = nil;
 }
 
 @end
 
-static int lucidosd_process_events(void)
+// Handles pending events when the host application isn't running its own
+// event loop, so that window changes are shown promptly. Main thread only.
+static void process_events(void)
 {
-    if (!g_appDelegate) {
-        return -1; // AppDelegate not initialized
-    }
-
     NSApplication *app = [NSApplication sharedApplication];
-
-    // Ensure the app is launched
-    [app finishLaunching];
-
-    while (1) {
-        // Process events immediately and return
+    if (app.isRunning) {
+        return; // The application's own event loop handles everything
+    }
+    for (;;) {
         NSEvent *event = [app nextEventMatchingMask:NSEventMaskAny
                                           untilDate:[NSDate distantPast]
                                              inMode:NSDefaultRunLoopMode
                                             dequeue:YES];
-        if (event) {
-            [app sendEvent:event];
-        } else {
-            break; // No more events to process
+        if (!event) {
+            break;
         }
+        [app sendEvent:event];
     }
-
-    return 0; // Success
 }
 
-// C API Functions
-int lucidosd_init(uint32_t color, const char *font_name, double font_size)
+// Runs block on the main thread and waits for it. Returns NO (without
+// running it) if that would deadlock because nothing is servicing the main
+// thread's event loop.
+static BOOL run_on_main_thread(dispatch_block_t block)
 {
-    // Check if already initialized
-    if (g_appDelegate != nil) {
+    if ([NSThread isMainThread]) {
+        block();
+        return YES;
+    }
+    if (![NSApplication sharedApplication].isRunning) {
+        return NO;
+    }
+    dispatch_sync(dispatch_get_main_queue(), block);
+    return YES;
+}
+
+static int init_on_main(uint32_t color, NSString *font_name, double font_size)
+{
+    if (current_osd()) {
         return -1; // Already initialized
     }
 
-    // Validate parameters
+    NSApplication *app = [NSApplication sharedApplication];
+    // A plain process (e.g. a command line tool) would otherwise get a Dock
+    // icon; leave the policy of real applications alone.
+    if (app.activationPolicy == NSApplicationActivationPolicyProhibited) {
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    }
+    static BOOL launched = NO;
+    if (!app.isRunning && !launched) {
+        [app finishLaunching];
+        launched = YES;
+    }
+
+    NSFont *font = [NSFont fontWithName:font_name size:font_size];
+    if (!font) {
+        font = [NSFont monospacedSystemFontOfSize:font_size
+                                           weight:NSFontWeightRegular];
+    }
+
+    NSColor *ns_color = [NSColor colorWithRed:((color >> 24) & 0xFF) / 255.0
+                                        green:((color >> 16) & 0xFF) / 255.0
+                                         blue:((color >> 8) & 0xFF) / 255.0
+                                        alpha:1.0];
+    LucidOSDController *osd =
+        [[LucidOSDController alloc] initWithColor:ns_color
+                                            alpha:(color & 0xFF) / 255.0
+                                             font:font];
+    if (!osd) {
+        return -4; // Failed to create window
+    }
+    set_current_osd(osd);
+    process_events();
+    return 0;
+}
+
+int lucidosd_init(uint32_t color, const char *font_name, double font_size)
+{
+    if (current_osd()) {
+        return -1; // Already initialized
+    }
     if (!font_name) {
         return -2; // Invalid font name
     }
-
     if (font_size <= 0) {
         return -3; // Invalid font size
     }
-
-    // Initialize NSApplication
-    NSApplication *app = [NSApplication sharedApplication];
-    [app setActivationPolicy:NSApplicationActivationPolicyRegular];
-
-    // Create LucidOSDAppDelegate instance
-    g_appDelegate = [[LucidOSDAppDelegate alloc] init];
-    if (!g_appDelegate) {
-        return -4; // Failed to create AppDelegate
+    NSString *name = [NSString stringWithUTF8String:font_name];
+    if (!name) {
+        name = @"";
     }
 
-    // Set up base properties
-    g_appDelegate.fontSize = font_size;
-    g_appDelegate.padding = 20;
-    // Set background color based on the color parameter
-    // Convert uint32_t color (RGBA) to NSColor
-    CGFloat red = ((color >> 24) & 0xFF) / 255.0;
-    CGFloat green = ((color >> 16) & 0xFF) / 255.0;
-    CGFloat blue = ((color >> 8) & 0xFF) / 255.0;
-    CGFloat alpha = (color & 0xFF) / 255.0;
-
-    // Set font
-    NSString *fontNameString = [NSString stringWithUTF8String:font_name];
-    g_appDelegate.monospaceFont = [NSFont fontWithName:fontNameString
-                                                  size:font_size];
-    if (!g_appDelegate.monospaceFont) {
-        g_appDelegate.monospaceFont =
-            [NSFont monospacedSystemFontOfSize:font_size
-                                        weight:NSFontWeightRegular];
+    __block int ret;
+    if (!run_on_main_thread(^{
+          ret = init_on_main(color, name, font_size);
+        })) {
+        return -5; // Off the main thread with no event loop running
     }
-
-    // Create window using helper method
-    NSColor *backgroundColor = [NSColor colorWithRed:red
-                                               green:green
-                                                blue:blue
-                                               alpha:1.0];
-    [g_appDelegate createWindowWithColor:backgroundColor alpha:alpha];
-
-    return 0; // Success
+    return ret;
 }
 
 int lucidosd_text(const char *message, lucidosd_position_t pos,
@@ -375,57 +341,47 @@ int lucidosd_text(const char *message, lucidosd_position_t pos,
 {
     (void)duration_ms; // TODO: not yet implemented
 
-    if (!g_appDelegate) {
-        return -1; // AppDelegate not initialized
+    LucidOSDController *osd = current_osd();
+    if (!osd) {
+        return -1; // Not initialized
     }
-
     if (!message) {
         return -2; // Invalid message
     }
-
-    // Convert C string to NSString
-    NSString *nsMessage = [NSString stringWithUTF8String:message];
-    if (!nsMessage) {
-        return -3; // Failed to convert string
+    NSString *text = [NSString stringWithUTF8String:message];
+    if (!text) {
+        return -3; // Not valid UTF-8
     }
 
-    // Check if we're already on the main thread
     if ([NSThread isMainThread]) {
-        // We're on the main thread, call settext directly
-        [g_appDelegate settext:nsMessage position:pos];
+        [osd showText:text position:pos];
+        process_events();
     } else {
-        // We're on a background thread, dispatch to main thread
-        dispatch_sync(dispatch_get_main_queue(), ^{
-          [g_appDelegate settext:nsMessage position:pos];
+        dispatch_async(dispatch_get_main_queue(), ^{
+          // Skip updates that arrive after cleanup (or re-init)
+          if (current_osd() == osd) {
+              [osd showText:text position:pos];
+          }
         });
     }
-
-    lucidosd_process_events();
-
-    return 0; // Success
+    return 0;
 }
 
 int lucidosd_cleanup(void)
 {
-    if (!g_appDelegate) {
-        return -1; // AppDelegate not initialized
+    __block int ret;
+    if (!run_on_main_thread(^{
+          LucidOSDController *osd = current_osd();
+          if (!osd) {
+              ret = -1; // Not initialized
+              return;
+          }
+          set_current_osd(nil);
+          [osd close];
+          process_events();
+          ret = 0;
+        })) {
+        return -5; // Off the main thread with no event loop running
     }
-
-    // Hide and close the window
-    if (g_appDelegate.window) {
-        [g_appDelegate.window close];
-        g_appDelegate.window = nil;
-    }
-
-    // Clear content view
-    g_appDelegate.contentView = nil;
-
-    // Clear other properties
-    g_appDelegate.currentText = nil;
-    g_appDelegate.monospaceFont = nil;
-
-    // Release the AppDelegate instance
-    g_appDelegate = nil;
-
-    return 0; // Success
+    return ret;
 }

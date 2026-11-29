@@ -17,13 +17,13 @@ ifeq ($(OS),Linux)
 PLATFORM_SRC=lucidosd_x11.c
 PKG_CONFIG?=pkg-config
 X11_PKGS=x11 xext xft fontconfig
-CFLAGS+=$(shell $(PKG_CONFIG) --cflags $(X11_PKGS))
-LFLAGS=$(shell $(PKG_CONFIG) --libs $(X11_PKGS))
+CFLAGS+=-pthread $(shell $(PKG_CONFIG) --cflags $(X11_PKGS))
+LFLAGS=-pthread $(shell $(PKG_CONFIG) --libs $(X11_PKGS))
 endif
 
 ifneq ($(filter Windows Windows_NT,$(OS)),)
 PLATFORM_SRC=lucidosd_win32.c
-LFLAGS=-static -lgdi32 -luser32
+LFLAGS=-static -pthread -lgdi32 -luser32
 EXE=.exe
 # Use the archiver matching the (cross-)compiler, e.g. x86_64-w64-mingw32-ar
 AR=$(patsubst %gcc,%ar,$(CC))
@@ -58,7 +58,7 @@ tests/%$(EXE): tests/%.o $(LIB)
 	$(CC) -o $@ $^ $(LFLAGS)
 
 %.o: %.m $(HEADERS)
-	$(CC) -c -o $@ $< $(CFLAGS)
+	$(CC) -fobjc-arc -c -o $@ $< $(CFLAGS)
 
 %.o: %.c $(HEADERS)
 	$(CC) -I. -c -o $@ $< $(CFLAGS)

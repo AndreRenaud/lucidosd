@@ -9,7 +9,8 @@
 // The window is owned by a dedicated thread which runs the message loop.
 // This keeps the window responsive (Windows would otherwise mark it as
 // "not responding") while the calling application sleeps or does other
-// work, and makes the API safe to call from any thread.
+// work. The public functions are serialised with a lock, so they may be
+// called from any thread.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -44,6 +45,7 @@ struct text_request {
 };
 
 static struct lucidosd_win32 *g_osd = NULL;
+static SRWLOCK g_lock = SRWLOCK_INIT;
 
 static wchar_t *utf8_to_wide(const char *str)
 {
@@ -250,7 +252,8 @@ static void free_osd(struct lucidosd_win32 *osd)
     free(osd);
 }
 
-int lucidosd_init(uint32_t color, const char *font_name, double font_size)
+static int init_locked(uint32_t color, const char *font_name,
+                       double font_size)
 {
     if (g_osd) {
         return -1; // Already initialized
@@ -302,11 +305,8 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size)
     return 0;
 }
 
-int lucidosd_text(const char *message, lucidosd_position_t pos,
-                  int duration_ms)
+static int text_locked(const char *message, lucidosd_position_t pos)
 {
-    (void)duration_ms; // TODO: not yet implemented
-
     if (!g_osd) {
         return -1; // Not initialized
     }
@@ -328,7 +328,7 @@ int lucidosd_text(const char *message, lucidosd_position_t pos,
     return (int)ret;
 }
 
-int lucidosd_cleanup(void)
+static int cleanup_locked(void)
 {
     if (!g_osd) {
         return -1; // Not initialized
@@ -339,4 +339,32 @@ int lucidosd_cleanup(void)
     free_osd(g_osd);
     g_osd = NULL;
     return 0;
+}
+
+int lucidosd_init(uint32_t color, const char *font_name, double font_size)
+{
+    AcquireSRWLockExclusive(&g_lock);
+    int ret = init_locked(color, font_name, font_size);
+    ReleaseSRWLockExclusive(&g_lock);
+    return ret;
+}
+
+int lucidosd_text(const char *message, lucidosd_position_t pos,
+                  int duration_ms)
+{
+    (void)duration_ms; // TODO: not yet implemented
+
+    // Held across SendMessage: the OSD thread never takes this lock
+    AcquireSRWLockExclusive(&g_lock);
+    int ret = text_locked(message, pos);
+    ReleaseSRWLockExclusive(&g_lock);
+    return ret;
+}
+
+int lucidosd_cleanup(void)
+{
+    AcquireSRWLockExclusive(&g_lock);
+    int ret = cleanup_locked();
+    ReleaseSRWLockExclusive(&g_lock);
+    return ret;
 }

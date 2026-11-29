@@ -9,7 +9,12 @@
 //
 // Translucency is requested via _NET_WM_WINDOW_OPACITY, which only takes
 // effect when a compositing manager is running.
+//
+// Threading: all functions may be called from any thread. They are
+// serialised with a mutex, and LucidOSD uses its own X connection, so no
+// XInitThreads() call is needed.
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,6 +35,7 @@ struct lucidosd_x11 {
 };
 
 static struct lucidosd_x11 *g_osd = NULL;
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void set_atom_property(Display *dpy, Window win, const char *name,
                               const char *value)
@@ -82,7 +88,8 @@ static void free_osd(struct lucidosd_x11 *osd)
     free(osd);
 }
 
-int lucidosd_init(uint32_t color, const char *font_name, double font_size)
+static int init_locked(uint32_t color, const char *font_name,
+                       double font_size)
 {
     if (g_osd) {
         return -1; // Already initialized
@@ -172,11 +179,8 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size)
     return 0;
 }
 
-int lucidosd_text(const char *message, lucidosd_position_t pos,
-                  int duration_ms)
+static int text_locked(const char *message, lucidosd_position_t pos)
 {
-    (void)duration_ms; // TODO: not yet implemented
-
     if (!g_osd) {
         return -1; // Not initialized
     }
@@ -269,7 +273,7 @@ int lucidosd_text(const char *message, lucidosd_position_t pos,
     return 0;
 }
 
-int lucidosd_cleanup(void)
+static int cleanup_locked(void)
 {
     if (!g_osd) {
         return -1; // Not initialized
@@ -277,4 +281,31 @@ int lucidosd_cleanup(void)
     free_osd(g_osd);
     g_osd = NULL;
     return 0;
+}
+
+int lucidosd_init(uint32_t color, const char *font_name, double font_size)
+{
+    pthread_mutex_lock(&g_lock);
+    int ret = init_locked(color, font_name, font_size);
+    pthread_mutex_unlock(&g_lock);
+    return ret;
+}
+
+int lucidosd_text(const char *message, lucidosd_position_t pos,
+                  int duration_ms)
+{
+    (void)duration_ms; // TODO: not yet implemented
+
+    pthread_mutex_lock(&g_lock);
+    int ret = text_locked(message, pos);
+    pthread_mutex_unlock(&g_lock);
+    return ret;
+}
+
+int lucidosd_cleanup(void)
+{
+    pthread_mutex_lock(&g_lock);
+    int ret = cleanup_locked();
+    pthread_mutex_unlock(&g_lock);
+    return ret;
 }

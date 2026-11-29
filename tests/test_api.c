@@ -3,6 +3,7 @@
 // required (e.g. Xvfb on Linux).
 
 #include "lucidosd.h"
+#include <pthread.h>
 #include <stdio.h>
 
 static int g_failures = 0;
@@ -70,12 +71,60 @@ static void test_reinit(void)
     CHECK_EQ(lucidosd_cleanup(), 0);
 }
 
+#define THREAD_COUNT 4
+#define CALLS_PER_THREAD 25
+
+static void *thread_spam(void *arg)
+{
+    long id = (long)arg;
+    long failures = 0;
+    for (int i = 0; i < CALLS_PER_THREAD; i++) {
+        char text[32];
+        snprintf(text, sizeof(text), "Thread %ld: %d", id, i);
+        if (lucidosd_text(text, (lucidosd_position_t)(i % 9), 0) != 0) {
+            failures++;
+        }
+    }
+    return (void *)failures;
+}
+
+static void test_threads(void)
+{
+    // lucidosd_text may be called from any thread, concurrently with the
+    // main thread
+    CHECK_EQ(lucidosd_init(k_color, "Monaco", 24.0), 0);
+
+    pthread_t threads[THREAD_COUNT];
+    int started = 0;
+    for (long i = 0; i < THREAD_COUNT; i++) {
+        if (pthread_create(&threads[i], NULL, thread_spam, (void *)i) == 0) {
+            started++;
+        }
+    }
+    CHECK_EQ(started, THREAD_COUNT);
+
+    int failures = 0;
+    for (int i = 0; i < CALLS_PER_THREAD; i++) {
+        if (lucidosd_text("Main thread", (lucidosd_position_t)(i % 9), 0)) {
+            failures++;
+        }
+    }
+    for (int i = 0; i < started; i++) {
+        void *result;
+        pthread_join(threads[i], &result);
+        failures += (int)(long)result;
+    }
+    CHECK_EQ(failures, 0);
+    CHECK_EQ(lucidosd_cleanup(), 0);
+}
+
 int main(void)
 {
     test_uninitialized();
     test_init_validation();
     test_lifecycle();
     test_reinit();
+    test_threads();
 
     printf("1..%d\n", g_count);
     if (g_failures) {

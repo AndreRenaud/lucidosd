@@ -196,6 +196,8 @@ Initializes the LucidOSD system with the specified appearance settings.
 - `-2` if invalid font name
 - `-3` if invalid font size
 - `-4` if failed to create window
+- `-5` (macOS only) if called off the main thread while the application isn't
+  running its event loop
 
 #### `lucidosd_text(const char *message, lucidosd_position_t pos, int duration_ms)`
 
@@ -234,11 +236,18 @@ Cleans up resources and closes the OSD window.
 **Returns:**
 - `0` on success
 - `-1` if not initialized
+- `-5` (macOS only) if called off the main thread while the application isn't
+  running its event loop
 
 ### Important Notes
 
 - **Automatic Event Processing**: `lucidosd_text()` automatically processes events to ensure the window is visible. Manual calls to `lucidosd_process_events()` are typically not needed.
-- **Thread Safety**: All LucidOSD functions should be called from the main thread.
+- **Thread Safety**: All functions may be called from any thread. On macOS,
+  `lucidosd_init()` and `lucidosd_cleanup()` must run on the main thread: from
+  another thread they only work while the application runs its event loop
+  (`[NSApp run]`) and return `-5` otherwise. `lucidosd_text()` called from
+  another thread on macOS queues the update for the main thread and returns
+  immediately.
 - **Resource Management**: Always call `lucidosd_cleanup()` before your application exits to properly release resources.
 - **Simplified Usage**: Just call `lucidosd_text()` and use `sleep()` or other timing mechanisms to control display duration.
 
