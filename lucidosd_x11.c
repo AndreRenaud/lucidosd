@@ -43,6 +43,19 @@ static void set_atom_property(Display *dpy, Window win, const char *name,
 static XftFont *open_font(Display *dpy, int screen, const char *font_name,
                           double font_size)
 {
+    // Make Xft free fonts as soon as they are closed, rather than caching
+    // them until XCloseDisplay. Otherwise Xft frees the cached glyphs from
+    // its close-display hook, after XRender's hook has already run, which
+    // leaves a stale XRender entry for this Display. A later XOpenDisplay
+    // that reuses the same address (e.g. lucidosd_init after
+    // lucidosd_cleanup) then sends requests with garbage opcodes. This is
+    // our private connection, so changing its defaults is safe.
+    FcPattern *defaults = FcPatternCreate();
+    if (defaults) {
+        FcPatternAddInteger(defaults, XFT_MAX_UNREF_FONTS, 0);
+        XftDefaultSet(dpy, defaults); // Takes ownership
+    }
+
     // Ask for the requested family first, falling back to any monospace
     // font (to match the Cocoa backend). Antialiasing is disabled since the
     // glyphs are only used to build a 1-bit shape mask.

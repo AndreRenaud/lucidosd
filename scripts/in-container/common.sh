@@ -62,7 +62,9 @@ build_sources() {
 start_xvfb() {
     log "Starting Xvfb"
     export DISPLAY=:99
-    Xvfb "$DISPLAY" -screen 0 "${SCREEN_W}x${SCREEN_H}x24" -nolisten tcp \
+    # -noreset: like a real desktop, keep the server up when the last client
+    # disconnects (otherwise re-connecting straight away can fail)
+    Xvfb "$DISPLAY" -screen 0 "${SCREEN_W}x${SCREEN_H}x24" -nolisten tcp -noreset \
         "$@" >"$OUT/xvfb.log" 2>&1 &
     XVFB_PID=$!
     for _ in $(seq 50); do
