@@ -4,46 +4,37 @@
 
 int main(void)
 {
-    // Initialize LucidOSD with red color, Monaco font, size 56
-    uint32_t red_color = 0xFF0000A0; // semi-transparent red
-    int result = lucidosd_init(red_color, "Monaco", 56.0);
-
+    // Semi-transparent red text, 56 pixels high
+    lucidosd_t *volume = NULL;
+    int result = lucidosd_create(&volume, 0xFF0000A0, "Monaco", 56.0);
     if (result != 0) {
-        printf("Failed to initialize LucidOSD: %d\n", result);
+        printf("Failed to create the OSD: %d\n", result);
         return 1;
     }
 
-    printf("LucidOSD initialized successfully\n");
-
-    // Display initial text
-    result = lucidosd_text("Volume 50%", OSD_TOP_CENTER, 0);
-    if (result != 0) {
-        printf("Failed to display text: %d\n", result);
-    } else {
-        printf("Displaying 'Volume 50%%'...\n");
-    }
-
-    // Process events to show the window for 3 seconds
+    // Shown for 2 seconds, then removed automatically
+    lucidosd_text(volume, "Volume 50%", OSD_TOP_CENTER, 2000);
     sleep(3);
 
-    result = lucidosd_text("NEW VALUE", OSD_TOP_RIGHT, 0);
+    // A second OSD, shown at the same time as the first
+    lucidosd_t *title = NULL;
+    result = lucidosd_create(&title, 0xFFFFFFC0, "Helvetica", 32.0);
     if (result != 0) {
-        printf("Failed to update text: %d\n", result);
-    } else {
-        printf("Text changed to 'NEW VALUE'...\n");
+        printf("Failed to create the second OSD: %d\n", result);
+        lucidosd_destroy(volume);
+        return 1;
     }
+    lucidosd_text(volume, "Volume 80%", OSD_TOP_CENTER, 0);
+    lucidosd_text(title, "Now playing:\nSomething", OSD_BOTTOM_LEFT, 0);
+    sleep(2);
 
-    // Keep showing for 3 more seconds
-    sleep(3);
+    // Change the appearance of text that is on the screen
+    lucidosd_set_color(volume, 0x00FF00FF);
+    lucidosd_set_font(volume, "Monaco", 72.0);
+    lucidosd_set_offset(title, 100, 100);
+    sleep(2);
 
-    // Cleanup
-    printf("Cleaning up...\n");
-    result = lucidosd_cleanup();
-    if (result != 0) {
-        printf("Failed to cleanup: %d\n", result);
-    } else {
-        printf("LucidOSD cleaned up successfully\n");
-    }
-
+    lucidosd_destroy(title);
+    lucidosd_destroy(volume);
     return 0;
 }

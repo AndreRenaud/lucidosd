@@ -1,20 +1,26 @@
 // macOS (Cocoa) backend for LucidOSD.
 //
-// The OSD is a borderless, click-through window at status-bar level that
-// appears on every Space and over full-screen apps. Its content view is
-// filled with the text colour and masked to the outline of the text.
+// Each OSD is a borderless, click-through window at status-bar level that
+// appears on every Space and over full-screen apps. A layer in its content
+// view is filled with the text colour and masked to the outline of the text.
 //
 // Threading: AppKit may only be used from the main thread.
-// - lucidosd_text() may be called from any thread. On the main thread the
-//   OSD is updated immediately; from another thread the update is queued to
-//   the main thread and the call returns straight away (it never blocks, so
-//   it can't deadlock against a busy main thread).
-// - lucidosd_init() and lucidosd_cleanup() run on the main thread. From
+// - lucidosd_text() and the lucidosd_set_*() functions may be called from
+//   any thread. On the main thread the OSD is updated immediately; from
+//   another thread the update is queued to the main thread and the call
+//   returns straight away (it never blocks, so it can't deadlock against a
+//   busy main thread).
+// - lucidosd_create() and lucidosd_destroy() run on the main thread. From
 //   another thread they are handed to the main thread when the application
 //   is running its event loop ([NSApp run]); otherwise they return -5.
 //
 // When the host application doesn't run an event loop (e.g. a command line
 // tool), LucidOSD processes pending events itself on each main-thread call.
+//
+// The display timeout runs on a background queue. When it expires it hides
+// the text layer with Core Animation (which may be used from any thread), so
+// the text goes away on time even if the main thread is busy or asleep. The
+// window itself is ordered out the next time the main thread runs.
 
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
@@ -47,61 +53,46 @@
 
 @interface LucidOSDController : NSObject
 @property(strong) LucidOSDWindow *window;
-@property(strong) NSView *contentView;
+@property(strong) CALayer *textLayer;
 @property(strong) NSFont *font;
-
-- (instancetype)initWithColor:(NSColor *)color
-                        alpha:(CGFloat)alpha
-                         font:(NSFont *)font;
-- (void)showText:(NSString *)text position:(lucidosd_position_t)pos;
-- (void)close;
+@property(assign) int offsetX;
+@property(assign) int offsetY;
+@property(copy) NSString *text;
+@property(assign) lucidosd_position_t pos;
 @end
 
-// The current OSD. Only modified on the main thread, but read from any
-// thread, so access is guarded by g_lock.
-static LucidOSDController *g_osd = nil;
-static os_unfair_lock g_lock = OS_UNFAIR_LOCK_INIT;
-
-static LucidOSDController *current_osd(void)
-{
-    os_unfair_lock_lock(&g_lock);
-    LucidOSDController *osd = g_osd;
-    os_unfair_lock_unlock(&g_lock);
-    return osd;
+@implementation LucidOSDController {
+    // Guard the state the timeout's background queue uses
+    os_unfair_lock _lock;
+    uint64_t _generation; // Changes whenever new text is shown
+    BOOL _visible;
+    BOOL _closed;
 }
 
-static void set_current_osd(LucidOSDController *osd)
-{
-    os_unfair_lock_lock(&g_lock);
-    g_osd = osd;
-    os_unfair_lock_unlock(&g_lock);
-}
-
-@implementation LucidOSDController
-
-- (instancetype)initWithColor:(NSColor *)color
-                        alpha:(CGFloat)alpha
-                         font:(NSFont *)font
+- (instancetype)initWithFont:(NSFont *)font
 {
     self = [super init];
     if (!self) {
         return nil;
     }
+    _lock = OS_UNFAIR_LOCK_INIT;
     self.font = font;
+    self.offsetX = self.offsetY = LUCIDOSD_DEFAULT_OFFSET;
 
-    self.window =
-        [[LucidOSDWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1, 1)
-                                          styleMask:NSWindowStyleMaskBorderless
-                                            backing:NSBackingStoreBuffered
-                                              defer:NO];
+    self.window = [[LucidOSDWindow alloc]
+        initWithContentRect:NSMakeRect(0, 0, 1, 1)
+                  styleMask:NSWindowStyleMaskBorderless
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
     if (!self.window) {
         return nil;
     }
     self.window.releasedWhenClosed = NO;
     self.window.backgroundColor = [NSColor clearColor];
     self.window.opaque = NO;
-    self.window.hasShadow = YES;
-    self.window.alphaValue = alpha;
+    // No shadow: the window server keeps it after the timeout hides the
+    // text layer (and the other backends don't draw one)
+    self.window.hasShadow = NO;
     self.window.ignoresMouseEvents = YES;
 
     // Above normal and floating windows, on every Space, and over
@@ -113,12 +104,31 @@ static void set_current_osd(LucidOSDController *osd)
         NSWindowCollectionBehaviorStationary |
         NSWindowCollectionBehaviorIgnoresCycle;
 
-    self.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
-    self.contentView.wantsLayer = YES;
-    self.contentView.layer.backgroundColor = color.CGColor;
-    self.window.contentView = self.contentView;
+    NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
+    view.wantsLayer = YES;
+    self.window.contentView = view;
+
+    // A layer of our own (not the view's), so the timeout may change it from
+    // a background thread
+    self.textLayer = [CALayer layer];
+    self.textLayer.actions = @{@"hidden" : [NSNull null]};
+    [view.layer addSublayer:self.textLayer];
 
     return self;
+}
+
+- (void)setColor:(uint32_t)color
+{
+    CGFloat alpha = (color & 0xFF) / 255.0;
+    NSColor *ns_color = [NSColor colorWithRed:((color >> 24) & 0xFF) / 255.0
+                                        green:((color >> 16) & 0xFF) / 255.0
+                                         blue:((color >> 8) & 0xFF) / 255.0
+                                        alpha:1.0];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.textLayer.backgroundColor = ns_color.CGColor;
+    [CATransaction commit];
+    self.window.alphaValue = alpha;
 }
 
 // Builds a path containing the outlines of every glyph in frame
@@ -170,10 +180,11 @@ static CGPathRef create_glyph_path(CTFrameRef frame, CGPoint frame_origin)
     return path;
 }
 
-- (void)showText:(NSString *)text position:(lucidosd_position_t)pos
+// Lays out and shows text. Main thread only.
+- (void)render
 {
     NSAttributedString *string = [[NSAttributedString alloc]
-        initWithString:text
+        initWithString:self.text
             attributes:@{NSFontAttributeName : self.font}];
     CTFramesetterRef framesetter = CTFramesetterCreateWithAttributedString(
         (__bridge CFAttributedStringRef)string);
@@ -191,7 +202,8 @@ static CGPathRef create_glyph_path(CTFrameRef frame, CGPoint frame_origin)
     CGFloat win_w = text_size.width + pad * 2;
     CGFloat win_h = text_size.height + pad * 2;
 
-    CGRect text_rect = CGRectMake(pad, pad, text_size.width, text_size.height);
+    CGRect text_rect =
+        CGRectMake(pad, pad, text_size.width, text_size.height);
     CGPathRef frame_path = CGPathCreateWithRect(text_rect, NULL);
     CTFrameRef frame = CTFramesetterCreateFrame(
         framesetter, CFRangeMake(0, 0), frame_path, NULL);
@@ -203,19 +215,28 @@ static CGPathRef create_glyph_path(CTFrameRef frame, CGPoint frame_origin)
     NSScreen *screen = [NSScreen screens].firstObject;
     NSRect area = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1024, 768);
     int x, y_down;
-    lucidosd_place(pos, 0, 0, (int)area.size.width, (int)area.size.height,
-                   (int)win_w, (int)win_h, LUCIDOSD_MARGIN, &x, &y_down);
-    NSRect win_rect =
-        NSMakeRect(area.origin.x + x,
-                   area.origin.y + area.size.height - y_down - win_h, win_w,
-                   win_h);
+    lucidosd_place(self.pos, 0, 0, (int)area.size.width,
+                   (int)area.size.height, (int)win_w, (int)win_h,
+                   self.offsetX, self.offsetY, &x, &y_down);
+    NSRect win_rect = NSMakeRect(
+        area.origin.x + x, area.origin.y + area.size.height - y_down - win_h,
+        win_w, win_h);
 
     [self.window setFrame:win_rect display:NO];
-    self.contentView.frame = NSMakeRect(0, 0, win_w, win_h);
+    self.window.contentView.frame = NSMakeRect(0, 0, win_w, win_h);
 
+    os_unfair_lock_lock(&_lock);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.textLayer.frame = CGRectMake(0, 0, win_w, win_h);
     CAShapeLayer *mask = [CAShapeLayer layer];
     mask.path = glyph_path;
-    self.contentView.layer.mask = mask;
+    self.textLayer.mask = mask;
+    self.textLayer.hidden = NO;
+    [CATransaction commit];
+    _visible = YES;
+    os_unfair_lock_unlock(&_lock);
+
     [self.window display];
     [self.window orderFrontRegardless];
 
@@ -225,12 +246,95 @@ static CGPathRef create_glyph_path(CTFrameRef frame, CGPoint frame_origin)
     CFRelease(framesetter);
 }
 
+// Shows new text, removing it after duration_ms (if above 0). Main thread
+// only.
+- (void)showText:(NSString *)text
+        position:(lucidosd_position_t)pos
+        duration:(int)duration_ms
+{
+    // A timeout for the previous text must no longer hide anything
+    os_unfair_lock_lock(&_lock);
+    uint64_t generation = ++_generation;
+    os_unfair_lock_unlock(&_lock);
+
+    self.text = text;
+    self.pos = pos;
+    [self render];
+
+    if (duration_ms > 0) {
+        __weak LucidOSDController *weak = self;
+        dispatch_after(
+            dispatch_time(DISPATCH_TIME_NOW,
+                          (int64_t)duration_ms * NSEC_PER_MSEC),
+            dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+              [weak expire:generation];
+            });
+    }
+}
+
+// Runs on a background queue when a display timeout expires
+- (void)expire:(uint64_t)generation
+{
+    os_unfair_lock_lock(&_lock);
+    BOOL current = generation == _generation && _visible && !_closed;
+    if (current) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.textLayer.hidden = YES;
+        [CATransaction commit];
+        [CATransaction flush];
+        _visible = NO;
+    }
+    os_unfair_lock_unlock(&_lock);
+    if (!current) {
+        return;
+    }
+
+    // Order the window out too, once the main thread runs
+    __weak LucidOSDController *weak = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [weak orderOutIfHidden];
+    });
+}
+
+- (void)orderOutIfHidden
+{
+    os_unfair_lock_lock(&_lock);
+    BOOL hidden = !_visible && !_closed;
+    os_unfair_lock_unlock(&_lock);
+    if (hidden) {
+        [self.window orderOut:nil];
+    }
+}
+
+// Draws the text again after a change, if it is on the screen. Main thread
+// only.
+- (void)redraw
+{
+    os_unfair_lock_lock(&_lock);
+    BOOL visible = _visible && !_closed;
+    os_unfair_lock_unlock(&_lock);
+    if (visible) {
+        [self render];
+    }
+}
+
+- (BOOL)isClosed
+{
+    os_unfair_lock_lock(&_lock);
+    BOOL closed = _closed;
+    os_unfair_lock_unlock(&_lock);
+    return closed;
+}
+
 - (void)close
 {
+    os_unfair_lock_lock(&_lock);
+    _closed = YES;
+    _visible = NO;
+    os_unfair_lock_unlock(&_lock);
     [self.window orderOut:nil];
     [self.window close];
-    self.window = nil;
-    self.contentView = nil;
 }
 
 @end
@@ -271,12 +375,36 @@ static BOOL run_on_main_thread(dispatch_block_t block)
     return YES;
 }
 
-static int init_on_main(uint32_t color, NSString *font_name, double font_size)
+// Runs block on the main thread now, or queues it there (from another
+// thread) and returns straight away. Skipped if the OSD is destroyed first.
+static void update_on_main_thread(LucidOSDController *osd,
+                                  dispatch_block_t block)
 {
-    if (current_osd()) {
-        return -1; // Already initialized
+    if ([NSThread isMainThread]) {
+        block();
+        process_events();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (!osd.isClosed) {
+              block();
+          }
+        });
     }
+}
 
+static NSFont *find_font(const char *font_name, double font_size)
+{
+    NSString *name = [NSString stringWithUTF8String:font_name];
+    NSFont *font = name ? [NSFont fontWithName:name size:font_size] : nil;
+    if (!font) {
+        font = [NSFont monospacedSystemFontOfSize:font_size
+                                           weight:NSFontWeightRegular];
+    }
+    return font;
+}
+
+static LucidOSDController *create_on_main(uint32_t color, NSFont *font)
+{
     NSApplication *app = [NSApplication sharedApplication];
     // A plain process (e.g. a command line tool) would otherwise get a Dock
     // icon; leave the policy of real applications alone.
@@ -289,61 +417,66 @@ static int init_on_main(uint32_t color, NSString *font_name, double font_size)
         launched = YES;
     }
 
-    NSFont *font = [NSFont fontWithName:font_name size:font_size];
-    if (!font) {
-        font = [NSFont monospacedSystemFontOfSize:font_size
-                                           weight:NSFontWeightRegular];
-    }
-
-    NSColor *ns_color = [NSColor colorWithRed:((color >> 24) & 0xFF) / 255.0
-                                        green:((color >> 16) & 0xFF) / 255.0
-                                         blue:((color >> 8) & 0xFF) / 255.0
-                                        alpha:1.0];
-    LucidOSDController *osd =
-        [[LucidOSDController alloc] initWithColor:ns_color
-                                            alpha:(color & 0xFF) / 255.0
-                                             font:font];
-    if (!osd) {
-        return -4; // Failed to create window
-    }
-    set_current_osd(osd);
+    LucidOSDController *osd = [[LucidOSDController alloc] initWithFont:font];
+    [osd setColor:color];
     process_events();
-    return 0;
+    return osd;
 }
 
-int lucidosd_init(uint32_t color, const char *font_name, double font_size)
+static LucidOSDController *controller(lucidosd_t *osd)
 {
-    if (current_osd()) {
-        return -1; // Already initialized
+    return (__bridge LucidOSDController *)(void *)osd;
+}
+
+int lucidosd_create(lucidosd_t **result, uint32_t color,
+                    const char *font_name, double font_size)
+{
+    if (!result) {
+        return -1;
     }
+    *result = NULL;
     if (!font_name) {
         return -2; // Invalid font name
     }
     if (font_size <= 0) {
         return -3; // Invalid font size
     }
-    NSString *name = [NSString stringWithUTF8String:font_name];
-    if (!name) {
-        name = @"";
-    }
+    NSFont *font = find_font(font_name, font_size);
 
-    __block int ret;
+    __block LucidOSDController *osd = nil;
     if (!run_on_main_thread(^{
-          ret = init_on_main(color, name, font_size);
+          osd = create_on_main(color, font);
         })) {
         return -5; // Off the main thread with no event loop running
     }
-    return ret;
+    if (!osd) {
+        return -4; // Failed to create window
+    }
+    *result = (__bridge_retained void *)osd;
+    return 0;
 }
 
-int lucidosd_text(const char *message, lucidosd_position_t pos,
-                  int duration_ms)
+int lucidosd_destroy(lucidosd_t *handle)
 {
-    (void)duration_ms; // TODO: not yet implemented
+    if (!handle) {
+        return -1;
+    }
+    LucidOSDController *osd = controller(handle);
+    if (!run_on_main_thread(^{
+          [osd close];
+          process_events();
+        })) {
+        return -5; // Off the main thread with no event loop running
+    }
+    CFRelease((CFTypeRef)handle); // Balances the retain in lucidosd_create
+    return 0;
+}
 
-    LucidOSDController *osd = current_osd();
-    if (!osd) {
-        return -1; // Not initialized
+int lucidosd_text(lucidosd_t *handle, const char *message,
+                  lucidosd_position_t pos, int duration_ms)
+{
+    if (!handle) {
+        return -1;
     }
     if (!message) {
         return -2; // Invalid message
@@ -352,36 +485,59 @@ int lucidosd_text(const char *message, lucidosd_position_t pos,
     if (!text) {
         return -3; // Not valid UTF-8
     }
-
-    if ([NSThread isMainThread]) {
-        [osd showText:text position:pos];
-        process_events();
-    } else {
-        dispatch_async(dispatch_get_main_queue(), ^{
-          // Skip updates that arrive after cleanup (or re-init)
-          if (current_osd() == osd) {
-              [osd showText:text position:pos];
-          }
-        });
-    }
+    LucidOSDController *osd = controller(handle);
+    update_on_main_thread(osd, ^{
+      [osd showText:text position:pos duration:duration_ms];
+    });
     return 0;
 }
 
-int lucidosd_cleanup(void)
+int lucidosd_set_color(lucidosd_t *handle, uint32_t color)
 {
-    __block int ret;
-    if (!run_on_main_thread(^{
-          LucidOSDController *osd = current_osd();
-          if (!osd) {
-              ret = -1; // Not initialized
-              return;
-          }
-          set_current_osd(nil);
-          [osd close];
-          process_events();
-          ret = 0;
-        })) {
-        return -5; // Off the main thread with no event loop running
+    if (!handle) {
+        return -1;
     }
-    return ret;
+    LucidOSDController *osd = controller(handle);
+    update_on_main_thread(osd, ^{
+      [osd setColor:color];
+    });
+    return 0;
+}
+
+int lucidosd_set_font(lucidosd_t *handle, const char *font_name,
+                      double font_size)
+{
+    if (!handle) {
+        return -1;
+    }
+    if (!font_name) {
+        return -2; // Invalid font name
+    }
+    if (font_size <= 0) {
+        return -3; // Invalid font size
+    }
+    NSFont *font = find_font(font_name, font_size);
+    LucidOSDController *osd = controller(handle);
+    update_on_main_thread(osd, ^{
+      osd.font = font;
+      [osd redraw];
+    });
+    return 0;
+}
+
+int lucidosd_set_offset(lucidosd_t *handle, int x, int y)
+{
+    if (!handle) {
+        return -1;
+    }
+    if (x < 0 || y < 0) {
+        return -2; // Invalid offset
+    }
+    LucidOSDController *osd = controller(handle);
+    update_on_main_thread(osd, ^{
+      osd.offsetX = x;
+      osd.offsetY = y;
+      [osd redraw];
+    });
+    return 0;
 }

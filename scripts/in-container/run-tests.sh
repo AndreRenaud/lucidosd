@@ -53,64 +53,15 @@ count_color() {
 }
 
 log "Visual tests (screenshots in build/$PLATFORM/screenshots)"
-cell_w=$((SCREEN_W / 3))
-cell_h=$((SCREEN_H / 3))
-coproc OSD { "${RUN[@]}" "./tests/osd_show$EXE" LucidOSD FF0000FF Monaco 48 2>&1; }
-shots=()
-while IFS= read -r line <&"${OSD[0]}"; do
-    line=${line%$'\r'}
-    case $line in
-    SHOWN*)
-        read -r _ idx name <<<"$line"
-        sleep 0.5 # let the X server / Wine settle
-        shot="$OUT/screenshots/$idx-$name.png"
-        screenshot "$shot"
-        shots+=("$shot")
-
-        col=$((idx % 3))
-        row=$((idx / 3))
-        crop="${cell_w}x${cell_h}+$((col * cell_w))+$((row * cell_h))"
-        inside=$(count_color '#FF0000' "$shot" "$crop")
-        total=$(count_color '#FF0000' "$shot")
-        black=$(count_color '#000000' "$shot")
-        # Most text pixels must be in the expected ninth of the screen
-        if ((inside > 200 && inside * 100 >= total * 95)); then
-            echo "ok - $name: $inside/$total text pixels in expected region"
-        else
-            echo "not ok - $name: $inside/$total text pixels in expected region"
-            FAILED=1
-        fi
-        # Only the text should be drawn - no box around it
-        if ((black * 10 < total)); then
-            echo "ok - $name: no background box ($black black pixels)"
-        elif [[ $PLATFORM == windows ]]; then
-            # Wine on Xvfb ignores per-pixel alpha on layered windows (and
-            # window regions on them), so it always draws a black box
-            echo "ok - $name: background box drawn ($black black pixels)" \
-                "# TODO known Wine limitation"
-        else
-            echo "not ok - $name: background box drawn ($black black pixels)"
-            FAILED=1
-        fi
-        echo >&"${OSD[1]}"
-        ;;
-    DONE)
-        break
-        ;;
-    *)
-        echo "osd_show: $line"
-        [[ $line == ERROR* ]] && FAILED=1
-        ;;
-    esac
-done
-wait "$OSD_PID" 2>/dev/null || FAILED=1
-
-if ((${#shots[@]} > 0)); then
-    montage "${shots[@]}" -tile 3x3 -geometry 426x240+2+2 \
-        -background black "$OUT/screenshots/all-positions.png"
+export PLATFORM
+visual_args=(--grab "$SRC/scripts/in-container/grab.sh")
+if [[ $PLATFORM == windows ]]; then
+    # Wine on Xvfb ignores per-pixel alpha on layered windows (and window
+    # regions on them), so it always draws a black box behind the text
+    visual_args+=(--prefix wine --box-ok)
 fi
-if ((${#shots[@]} != 9)); then
-    echo "not ok - expected 9 screenshots, got ${#shots[@]}"
+if ! python3 "$SRC/scripts/visual_test.py" "${visual_args[@]}" \
+    "./tests/osd_show$EXE" "$OUT/screenshots" 2>&1 | tee "$OUT/visual.log"; then
     FAILED=1
 fi
 

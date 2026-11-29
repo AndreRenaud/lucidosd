@@ -7,6 +7,14 @@
 // position is shown.
 //
 // Usage: osd_show [text] [color-hex-rgba] [font] [size] [position]
+// [option...]
+//
+// Options:
+//   duration=MS        remove the text after MS milliseconds
+//   offset=X,Y         lucidosd_set_offset(X, Y) before the text is shown
+//   second=POS:TEXT    also show TEXT at POS with a second OSD
+//   recolor=RRGGBBAA   lucidosd_set_color() after the text is shown
+//   resize=SIZE        lucidosd_set_font() with SIZE after the text is shown
 
 #include "lucidosd.h"
 #include <stdio.h>
@@ -31,6 +39,18 @@ static int parse_position(const char *arg)
     return (*end == '\0' && pos >= 0 && pos < 9) ? (int)pos : -1;
 }
 
+static int fail(const char *what, int ret, lucidosd_t *a, lucidosd_t *b)
+{
+    printf("ERROR %s %d\n", what, ret);
+    if (b) {
+        lucidosd_destroy(b);
+    }
+    if (a) {
+        lucidosd_destroy(a);
+    }
+    return 1;
+}
+
 int main(int argc, char *argv[])
 {
     const char *text = argc > 1 ? argv[1] : "LucidOSD";
@@ -47,19 +67,72 @@ int main(int argc, char *argv[])
         }
     }
 
-    int ret = lucidosd_init(color, font, size);
+    int duration = 0, offset_x = -1, offset_y = -1, second_pos = -1;
+    const char *second_text = NULL;
+    uint32_t recolor = 0;
+    int recolor_set = 0;
+    double resize = 0;
+    for (int i = 6; i < argc; i++) {
+        const char *arg = argv[i];
+        if (strncmp(arg, "duration=", 9) == 0) {
+            duration = atoi(arg + 9);
+        } else if (strncmp(arg, "offset=", 7) == 0 &&
+                   sscanf(arg + 7, "%d,%d", &offset_x, &offset_y) == 2) {
+            // Parsed
+        } else if (strncmp(arg, "second=", 7) == 0 && strchr(arg, ':')) {
+            const char *colon = strchr(arg, ':');
+            char name[32];
+            snprintf(name, sizeof(name), "%.*s", (int)(colon - arg - 7),
+                     arg + 7);
+            second_pos = parse_position(name);
+            second_text = colon + 1;
+            if (second_pos < 0) {
+                printf("ERROR position %s\n", name);
+                return 1;
+            }
+        } else if (strncmp(arg, "recolor=", 8) == 0) {
+            recolor = (uint32_t)strtoul(arg + 8, NULL, 16);
+            recolor_set = 1;
+        } else if (strncmp(arg, "resize=", 7) == 0) {
+            resize = atof(arg + 7);
+        } else {
+            printf("ERROR option %s\n", arg);
+            return 1;
+        }
+    }
+
+    lucidosd_t *osd = NULL, *second = NULL;
+    int ret = lucidosd_create(&osd, color, font, size);
     if (ret != 0) {
-        printf("ERROR init %d\n", ret);
-        return 1;
+        return fail("create", ret, NULL, NULL);
+    }
+    if (offset_x >= 0 &&
+        (ret = lucidosd_set_offset(osd, offset_x, offset_y)) != 0) {
+        return fail("offset", ret, osd, NULL);
+    }
+    if (second_text) {
+        ret = lucidosd_create(&second, color, font, size);
+        if (ret != 0) {
+            return fail("create second", ret, osd, NULL);
+        }
+        ret = lucidosd_text(second, second_text,
+                            (lucidosd_position_t)second_pos, duration);
+        if (ret != 0) {
+            return fail("text second", ret, osd, second);
+        }
     }
 
     char line[64];
     for (int pos = first; pos <= last; pos++) {
-        ret = lucidosd_text(text, (lucidosd_position_t)pos, 0);
+        ret = lucidosd_text(osd, text, (lucidosd_position_t)pos, duration);
         if (ret != 0) {
-            printf("ERROR text %d\n", ret);
-            lucidosd_cleanup();
-            return 1;
+            return fail("text", ret, osd, second);
+        }
+        if (recolor_set && (ret = lucidosd_set_color(osd, recolor)) != 0) {
+            return fail("recolor", ret, osd, second);
+        }
+        if (resize > 0 && (ret = lucidosd_set_font(osd, font, resize)) != 0) {
+            return fail("resize", ret, osd, second);
         }
         printf("SHOWN %d %s\n", pos, k_names[pos]);
         fflush(stdout);
@@ -68,7 +141,10 @@ int main(int argc, char *argv[])
         }
     }
 
-    lucidosd_cleanup();
+    if (second) {
+        lucidosd_destroy(second);
+    }
+    lucidosd_destroy(osd);
     printf("DONE\n");
     fflush(stdout);
     return 0;

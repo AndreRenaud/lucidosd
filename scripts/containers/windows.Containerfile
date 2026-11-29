@@ -8,7 +8,7 @@ RUN apt-get update && \
         make gcc-mingw-w64-x86-64 \
         wine wine64 \
         fonts-dejavu-core \
-        xvfb xauth x11-apps x11-utils imagemagick && \
+        xvfb xauth x11-apps x11-utils imagemagick python3-pil && \
     rm -rf /var/lib/apt/lists/*
 
 ENV WINEPREFIX=/opt/wine \

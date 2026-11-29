@@ -6,11 +6,12 @@
 // UpdateLayeredWindow. The system retains that bitmap, so no WM_PAINT
 // handling is needed.
 //
-// The window is owned by a dedicated thread which runs the message loop.
-// This keeps the window responsive (Windows would otherwise mark it as
+// Each OSD's window is owned by a dedicated thread which runs the message
+// loop. This keeps the window responsive (Windows would otherwise mark it as
 // "not responding") while the calling application sleeps or does other
-// work. The public functions are serialised with a lock, so they may be
-// called from any thread.
+// work, and runs the display timeout. The public functions send a message to
+// that thread and wait for it to be handled, so they may be called from any
+// thread, and the thread handles them one at a time.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -24,20 +25,32 @@
 
 #define WM_LUCIDOSD_TEXT (WM_APP + 1)
 #define WM_LUCIDOSD_QUIT (WM_APP + 2)
+#define WM_LUCIDOSD_SET_COLOR (WM_APP + 3)  // wparam: RGBA colour
+#define WM_LUCIDOSD_SET_FONT (WM_APP + 4)   // lparam: struct font_request *
+#define WM_LUCIDOSD_SET_OFFSET (WM_APP + 5) // wparam: x, lparam: y
+
+#define TIMEOUT_TIMER_ID 1
 
 static const wchar_t k_class_name[] = L"LucidOSDWindow";
 
-struct lucidosd_win32 {
+// The fields below init_ok are only used on the OSD thread (after init)
+struct lucidosd {
     HANDLE thread;
     HANDLE ready;
     HWND hwnd;
-    HFONT font;
     int init_ok;
 
+    HFONT font;
     BYTE red, green, blue, alpha;
     wchar_t font_name[LF_FACESIZE];
     double font_size; // Logical pixels (at 96 DPI)
     UINT font_dpi;    // DPI the current font was created for
+    int offset_x, offset_y;
+
+    // The text on the screen, so it can be drawn again after a change
+    wchar_t *text;
+    lucidosd_position_t pos;
+    int visible;
 };
 
 // Fallback when the requested font isn't installed (present since Vista)
@@ -106,8 +119,9 @@ static UINT primary_dpi(void)
     UINT dpi_x = 0, dpi_y = 0;
     POINT origin = {0, 0};
     HMONITOR monitor = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
-    if (get_dpi && SUCCEEDED(get_dpi(monitor, 0 /* MDT_EFFECTIVE_DPI */,
-                                     &dpi_x, &dpi_y)) &&
+    if (get_dpi &&
+        SUCCEEDED(
+            get_dpi(monitor, 0 /* MDT_EFFECTIVE_DPI */, &dpi_x, &dpi_y)) &&
         dpi_y) {
         return dpi_y;
     }
@@ -118,7 +132,7 @@ static UINT primary_dpi(void)
 }
 
 // (Re)creates the font if the DPI has changed. Runs on the OSD thread.
-static int update_font(struct lucidosd_win32 *osd, UINT dpi)
+static int update_font(struct lucidosd *osd, UINT dpi)
 {
     if (osd->font && osd->font_dpi == dpi) {
         return 1;
@@ -142,15 +156,38 @@ static int update_font(struct lucidosd_win32 *osd, UINT dpi)
 struct text_request {
     const wchar_t *text;
     lucidosd_position_t pos;
+    int duration_ms;
 };
 
-static struct lucidosd_win32 *g_osd = NULL;
-static SRWLOCK g_lock = SRWLOCK_INIT;
+struct font_request {
+    wchar_t name[LF_FACESIZE];
+    double size;
+};
+
+// Sets the font name, falling back to a monospace font when the requested
+// one isn't installed (matching the other backends). The fixed-pitch
+// request in update_font covers systems without Consolas.
+static void set_font_name(struct lucidosd *osd, const wchar_t *name)
+{
+    wchar_t chosen[LF_FACESIZE];
+    wcsncpy(chosen, font_exists(name) ? name : k_fallback_font,
+            LF_FACESIZE - 1);
+    chosen[LF_FACESIZE - 1] = L'\0';
+    memcpy(osd->font_name, chosen, sizeof(chosen));
+}
+
+static void set_rgba(struct lucidosd *osd, uint32_t color)
+{
+    osd->red = (color >> 24) & 0xFF;
+    osd->green = (color >> 16) & 0xFF;
+    osd->blue = (color >> 8) & 0xFF;
+    osd->alpha = color & 0xFF;
+}
 
 static wchar_t *utf8_to_wide(const char *str)
 {
-    int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, str, -1,
-                                  NULL, 0);
+    int len =
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, str, -1, NULL, 0);
     if (len <= 0) {
         return NULL;
     }
@@ -167,7 +204,7 @@ static wchar_t *utf8_to_wide(const char *str)
 }
 
 // Render text into the layered window. Runs on the OSD thread.
-static int render_text(struct lucidosd_win32 *osd, const wchar_t *text,
+static int render_text(struct lucidosd *osd, const wchar_t *text,
                        lucidosd_position_t pos)
 {
     const UINT dt_flags = DT_LEFT | DT_TOP | DT_NOPREFIX | DT_EXPANDTABS;
@@ -179,7 +216,8 @@ static int render_text(struct lucidosd_win32 *osd, const wchar_t *text,
         return -4;
     }
     int pad = MulDiv(LUCIDOSD_PADDING, (int)dpi, 96);
-    int margin = MulDiv(LUCIDOSD_MARGIN, (int)dpi, 96);
+    int margin_x = MulDiv(osd->offset_x, (int)dpi, 96);
+    int margin_y = MulDiv(osd->offset_y, (int)dpi, 96);
 
     HDC screen_dc = GetDC(NULL);
     HDC mem_dc = CreateCompatibleDC(screen_dc);
@@ -245,7 +283,8 @@ static int render_text(struct lucidosd_win32 *osd, const wchar_t *text,
     }
     int x, y;
     lucidosd_place(pos, work.left, work.top, work.right - work.left,
-                   work.bottom - work.top, win_w, win_h, margin, &x, &y);
+                   work.bottom - work.top, win_w, win_h, margin_x, margin_y,
+                   &x, &y);
 
     POINT dst = {x, y};
     POINT src = {0, 0};
@@ -271,14 +310,58 @@ out:
 static LRESULT CALLBACK osd_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
                                     LPARAM lparam)
 {
-    struct lucidosd_win32 *osd =
-        (struct lucidosd_win32 *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    struct lucidosd *osd =
+        (struct lucidosd *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 
     switch (msg) {
     case WM_LUCIDOSD_TEXT: {
         const struct text_request *req = (const struct text_request *)lparam;
-        return render_text(osd, req->text, req->pos);
+        wchar_t *copy = _wcsdup(req->text);
+        if (!copy) {
+            return -4;
+        }
+        int ret = render_text(osd, copy, req->pos);
+        if (ret != 0) {
+            free(copy);
+            return ret;
+        }
+        free(osd->text);
+        osd->text = copy;
+        osd->pos = req->pos;
+        osd->visible = 1;
+        if (req->duration_ms > 0) {
+            // Replaces a timer that is already running
+            SetTimer(hwnd, TIMEOUT_TIMER_ID, (UINT)req->duration_ms, NULL);
+        } else {
+            KillTimer(hwnd, TIMEOUT_TIMER_ID);
+        }
+        return 0;
     }
+    case WM_TIMER:
+        if (wparam == TIMEOUT_TIMER_ID) {
+            KillTimer(hwnd, TIMEOUT_TIMER_ID);
+            ShowWindow(hwnd, SW_HIDE);
+            osd->visible = 0;
+            return 0;
+        }
+        break;
+    case WM_LUCIDOSD_SET_COLOR:
+        set_rgba(osd, (uint32_t)wparam);
+        return osd->visible ? render_text(osd, osd->text, osd->pos) : 0;
+    case WM_LUCIDOSD_SET_FONT: {
+        const struct font_request *req = (const struct font_request *)lparam;
+        set_font_name(osd, req->name);
+        osd->font_size = req->size;
+        osd->font_dpi = 0; // Make update_font create a new font
+        if (!update_font(osd, primary_dpi())) {
+            return -4;
+        }
+        return osd->visible ? render_text(osd, osd->text, osd->pos) : 0;
+    }
+    case WM_LUCIDOSD_SET_OFFSET:
+        osd->offset_x = (int)wparam;
+        osd->offset_y = (int)lparam;
+        return osd->visible ? render_text(osd, osd->text, osd->pos) : 0;
     case WM_LUCIDOSD_QUIT:
         DestroyWindow(hwnd);
         return 0;
@@ -295,7 +378,7 @@ static LRESULT CALLBACK osd_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
 
 static DWORD WINAPI osd_thread(LPVOID param)
 {
-    struct lucidosd_win32 *osd = param;
+    struct lucidosd *osd = param;
     HINSTANCE inst = GetModuleHandleW(NULL);
 
     make_thread_dpi_aware();
@@ -310,20 +393,14 @@ static DWORD WINAPI osd_thread(LPVOID param)
     // Registration fails harmlessly if the class already exists (re-init)
     RegisterClassExW(&wc);
 
-    osd->hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT |
-                                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
-                                    WS_EX_NOACTIVATE,
-                                k_class_name, L"LucidOSD", WS_POPUP, 0, 0, 1,
-                                1, NULL, NULL, inst, NULL);
+    osd->hwnd =
+        CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST |
+                            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                        k_class_name, L"LucidOSD", WS_POPUP, 0, 0, 1, 1, NULL,
+                        NULL, inst, NULL);
     if (osd->hwnd) {
         SetWindowLongPtrW(osd->hwnd, GWLP_USERDATA, (LONG_PTR)osd);
-
-        // Fall back to a monospace font when the requested one isn't
-        // installed (matching the other backends). The fixed-pitch request
-        // in update_font covers systems without Consolas.
-        if (!font_exists(osd->font_name)) {
-            wcsncpy(osd->font_name, k_fallback_font, LF_FACESIZE - 1);
-        }
+        set_font_name(osd, osd->font_name);
         update_font(osd, primary_dpi());
     }
     osd->init_ok = osd->hwnd && osd->font;
@@ -349,7 +426,7 @@ static DWORD WINAPI osd_thread(LPVOID param)
     return 0;
 }
 
-static void free_osd(struct lucidosd_win32 *osd)
+static void free_osd(struct lucidosd *osd)
 {
     if (osd->thread) {
         CloseHandle(osd->thread);
@@ -357,15 +434,26 @@ static void free_osd(struct lucidosd_win32 *osd)
     if (osd->ready) {
         CloseHandle(osd->ready);
     }
+    free(osd->text);
     free(osd);
 }
 
-static int init_locked(uint32_t color, const char *font_name,
-                       double font_size)
+// Converts a UTF-8 font name, leaving it empty (so the fallback font is
+// used) if it is too long or invalid
+static void font_name_to_wide(const char *name, wchar_t out[LF_FACESIZE])
 {
-    if (g_osd) {
-        return -1; // Already initialized
+    if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, out, LF_FACESIZE)) {
+        out[0] = L'\0';
     }
+}
+
+int lucidosd_create(lucidosd_t **result, uint32_t color,
+                    const char *font_name, double font_size)
+{
+    if (!result) {
+        return -1;
+    }
+    *result = NULL;
     if (!font_name) {
         return -2; // Invalid font name
     }
@@ -373,20 +461,14 @@ static int init_locked(uint32_t color, const char *font_name,
         return -3; // Invalid font size
     }
 
-    struct lucidosd_win32 *osd = calloc(1, sizeof(*osd));
+    struct lucidosd *osd = calloc(1, sizeof(*osd));
     if (!osd) {
         return -4;
     }
-
-    osd->red = (color >> 24) & 0xFF;
-    osd->green = (color >> 16) & 0xFF;
-    osd->blue = (color >> 8) & 0xFF;
-    osd->alpha = color & 0xFF;
+    set_rgba(osd, color);
     osd->font_size = font_size;
-    if (!MultiByteToWideChar(CP_UTF8, 0, font_name, -1, osd->font_name,
-                             LF_FACESIZE)) {
-        osd->font_name[0] = L'\0'; // Too long/invalid: use the fallback
-    }
+    osd->offset_x = osd->offset_y = LUCIDOSD_DEFAULT_OFFSET;
+    font_name_to_wide(font_name, osd->font_name);
 
     osd->ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!osd->ready) {
@@ -406,14 +488,15 @@ static int init_locked(uint32_t color, const char *font_name,
         return -4; // Failed to create window
     }
 
-    g_osd = osd;
+    *result = osd;
     return 0;
 }
 
-static int text_locked(const char *message, lucidosd_position_t pos)
+int lucidosd_text(lucidosd_t *osd, const char *message,
+                  lucidosd_position_t pos, int duration_ms)
 {
-    if (!g_osd) {
-        return -1; // Not initialized
+    if (!osd) {
+        return -1;
     }
     if (!message) {
         return -2; // Invalid message
@@ -425,51 +508,59 @@ static int text_locked(const char *message, lucidosd_position_t pos)
     }
 
     // SendMessage blocks until the OSD thread has rendered the text
-    struct text_request req = {wide, pos};
-    LRESULT ret =
-        SendMessageW(g_osd->hwnd, WM_LUCIDOSD_TEXT, 0, (LPARAM)&req);
+    struct text_request req = {wide, pos, duration_ms};
+    LRESULT ret = SendMessageW(osd->hwnd, WM_LUCIDOSD_TEXT, 0, (LPARAM)&req);
     free(wide);
-
     return (int)ret;
 }
 
-static int cleanup_locked(void)
+int lucidosd_set_color(lucidosd_t *osd, uint32_t color)
 {
-    if (!g_osd) {
-        return -1; // Not initialized
+    if (!osd) {
+        return -1;
     }
+    return (int)SendMessageW(osd->hwnd, WM_LUCIDOSD_SET_COLOR, (WPARAM)color,
+                             0);
+}
 
-    PostMessageW(g_osd->hwnd, WM_LUCIDOSD_QUIT, 0, 0);
-    WaitForSingleObject(g_osd->thread, INFINITE);
-    free_osd(g_osd);
-    g_osd = NULL;
+int lucidosd_set_font(lucidosd_t *osd, const char *font_name,
+                      double font_size)
+{
+    if (!osd) {
+        return -1;
+    }
+    if (!font_name) {
+        return -2; // Invalid font name
+    }
+    if (font_size <= 0) {
+        return -3; // Invalid font size
+    }
+    struct font_request req;
+    font_name_to_wide(font_name, req.name);
+    req.size = font_size;
+    return (int)SendMessageW(osd->hwnd, WM_LUCIDOSD_SET_FONT, 0,
+                             (LPARAM)&req);
+}
+
+int lucidosd_set_offset(lucidosd_t *osd, int x, int y)
+{
+    if (!osd) {
+        return -1;
+    }
+    if (x < 0 || y < 0) {
+        return -2; // Invalid offset
+    }
+    return (int)SendMessageW(osd->hwnd, WM_LUCIDOSD_SET_OFFSET, (WPARAM)x,
+                             (LPARAM)y);
+}
+
+int lucidosd_destroy(lucidosd_t *osd)
+{
+    if (!osd) {
+        return -1;
+    }
+    PostMessageW(osd->hwnd, WM_LUCIDOSD_QUIT, 0, 0);
+    WaitForSingleObject(osd->thread, INFINITE);
+    free_osd(osd);
     return 0;
-}
-
-int lucidosd_init(uint32_t color, const char *font_name, double font_size)
-{
-    AcquireSRWLockExclusive(&g_lock);
-    int ret = init_locked(color, font_name, font_size);
-    ReleaseSRWLockExclusive(&g_lock);
-    return ret;
-}
-
-int lucidosd_text(const char *message, lucidosd_position_t pos,
-                  int duration_ms)
-{
-    (void)duration_ms; // TODO: not yet implemented
-
-    // Held across SendMessage: the OSD thread never takes this lock
-    AcquireSRWLockExclusive(&g_lock);
-    int ret = text_locked(message, pos);
-    ReleaseSRWLockExclusive(&g_lock);
-    return ret;
-}
-
-int lucidosd_cleanup(void)
-{
-    AcquireSRWLockExclusive(&g_lock);
-    int ret = cleanup_locked();
-    ReleaseSRWLockExclusive(&g_lock);
-    return ret;
 }

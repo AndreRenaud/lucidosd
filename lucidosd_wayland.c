@@ -1,23 +1,23 @@
 // Wayland backend for LucidOSD.
 //
 // The OSD is a wlr-layer-shell surface on the overlay layer. It is anchored
-// to the edges for the requested position, LUCIDOSD_MARGIN in from them, so
-// the compositor also keeps it clear of panels. It has an empty input region
-// (clicks pass through) and never takes keyboard focus.
+// to the edges for the requested position, the OSD's offsets in from them,
+// so the compositor also keeps it clear of panels. It has an empty input
+// region (clicks pass through) and never takes keyboard focus.
 //
 // Text is rasterised with FreeType (the font is found with fontconfig) into
 // a shared-memory ARGB buffer, so it is antialiased and translucent. Buffers
 // are rendered at the largest output scale so text is sharp on HiDPI
 // screens.
 //
-// Threading: calls are serialised with a mutex. Wayland events are handled
-// during each call, so nothing needs servicing in between.
+// Each OSD has its own Wayland connection. Wayland events are handled
+// during each call, so nothing needs servicing in between. lucidosd_linux.c
+// never calls into this backend from two threads at once.
 //
 // The public API is in lucidosd_linux.c, which calls into this backend.
 
 #define _GNU_SOURCE
 #include <fcntl.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,9 +69,6 @@ struct lucidosd_wayland {
 
     uint32_t red, green, blue, alpha;
 };
-
-static struct lucidosd_wayland *g_osd = NULL;
-static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // --- Outputs (for the scale factor) ---------------------------------------
 
@@ -136,8 +133,8 @@ static void registry_global(void *data, struct wl_registry *registry,
     } else if (strcmp(interface, wl_shm_interface.name) == 0) {
         osd->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
     } else if (strcmp(interface, zwlr_layer_shell_v1_interface.name) == 0) {
-        osd->layer_shell = wl_registry_bind(registry, name,
-                                            &zwlr_layer_shell_v1_interface, 1);
+        osd->layer_shell = wl_registry_bind(
+            registry, name, &zwlr_layer_shell_v1_interface, 1);
     } else if (strcmp(interface, wl_output_interface.name) == 0 &&
                version >= 2) {
         struct output *o = calloc(1, sizeof(*o));
@@ -307,7 +304,8 @@ static struct buffer *create_buffer(struct lucidosd_wayland *osd, int width,
 
 // --- Text ------------------------------------------------------------------
 
-static int open_face(struct lucidosd_wayland *osd, const char *font_name)
+static int open_face(struct lucidosd_wayland *osd, const char *font_name,
+                     FT_Face *face)
 {
     // Ask for the requested family first, falling back to any monospace
     // font (to match the other backends)
@@ -331,8 +329,7 @@ static int open_face(struct lucidosd_wayland *osd, const char *font_name)
     int ok = 0;
     if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch) {
         FcPatternGetInteger(match, FC_INDEX, 0, &index);
-        ok = FT_New_Face(osd->ft, (const char *)file, index, &osd->face) ==
-             0;
+        ok = FT_New_Face(osd->ft, (const char *)file, index, face) == 0;
     }
     FcPatternDestroy(match);
     return ok;
@@ -398,29 +395,19 @@ static void draw_glyph(struct lucidosd_wayland *osd, FT_GlyphSlot slot,
             uint32_t d = *dst;
             uint32_t inv = 255 - a;
             uint32_t out_a = a + ((d >> 24) & 0xFF) * inv / 255;
-            uint32_t out_r = osd->red * a / 255 + ((d >> 16) & 0xFF) * inv / 255;
-            uint32_t out_g = osd->green * a / 255 + ((d >> 8) & 0xFF) * inv / 255;
+            uint32_t out_r =
+                osd->red * a / 255 + ((d >> 16) & 0xFF) * inv / 255;
+            uint32_t out_g =
+                osd->green * a / 255 + ((d >> 8) & 0xFF) * inv / 255;
             uint32_t out_b = osd->blue * a / 255 + (d & 0xFF) * inv / 255;
             *dst = (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
         }
     }
 }
 
-static int text_locked(const char *message, lucidosd_position_t pos)
+int lucidosd_wayland_show(struct lucidosd_wayland *osd, const char *message,
+                          lucidosd_position_t pos, int offset_x, int offset_y)
 {
-    struct lucidosd_wayland *osd = g_osd;
-    if (!osd) {
-        return -1; // Not initialized
-    }
-    if (!message) {
-        return -2; // Invalid message
-    }
-    int nchar, wchar;
-    if (!FcUtf8Len((const FcChar8 *)message, (int)strlen(message), &nchar,
-                   &wchar)) {
-        return -3; // Not valid UTF-8
-    }
-
     // Pick up output changes and buffer releases
     if (wl_display_roundtrip(osd->display) < 0) {
         return -4;
@@ -502,9 +489,9 @@ static int text_locked(const char *message, lucidosd_position_t pos)
     } else if (row == 2) {
         anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
     }
-    int m = LUCIDOSD_MARGIN;
     zwlr_layer_surface_v1_set_anchor(osd->layer_surface, anchor);
-    zwlr_layer_surface_v1_set_margin(osd->layer_surface, m, m, m, m);
+    zwlr_layer_surface_v1_set_margin(osd->layer_surface, offset_y, offset_x,
+                                     offset_y, offset_x);
     zwlr_layer_surface_v1_set_size(osd->layer_surface, (uint32_t)width,
                                    (uint32_t)height);
 
@@ -531,6 +518,45 @@ static int text_locked(const char *message, lucidosd_position_t pos)
 
     // Make sure the compositor has processed it before returning
     return wl_display_roundtrip(osd->display) < 0 ? -4 : 0;
+}
+
+void lucidosd_wayland_hide(struct lucidosd_wayland *osd)
+{
+    // Destroying the surface unmaps it; the next show makes a new one
+    if (osd->surface) {
+        destroy_surface(osd);
+        wl_display_roundtrip(osd->display);
+    }
+}
+
+static void set_rgba(struct lucidosd_wayland *osd, uint32_t color)
+{
+    osd->red = (color >> 24) & 0xFF;
+    osd->green = (color >> 16) & 0xFF;
+    osd->blue = (color >> 8) & 0xFF;
+    osd->alpha = color & 0xFF;
+}
+
+int lucidosd_wayland_set_color(struct lucidosd_wayland *osd, uint32_t color)
+{
+    set_rgba(osd, color);
+    return 0;
+}
+
+int lucidosd_wayland_set_font(struct lucidosd_wayland *osd,
+                              const char *font_name, double font_size)
+{
+    FT_Face face;
+    if (!open_face(osd, font_name, &face)) {
+        return -4;
+    }
+    if (osd->face) {
+        FT_Done_Face(osd->face);
+    }
+    osd->face = face;
+    osd->font_size = font_size;
+    osd->face_scale = 0; // Sized on the next show
+    return 0;
 }
 
 // --- Init / cleanup --------------------------------------------------------
@@ -579,21 +605,14 @@ static void free_osd(struct lucidosd_wayland *osd)
     free(osd);
 }
 
-static int init_locked(uint32_t color, const char *font_name,
-                       double font_size)
+int lucidosd_wayland_create(struct lucidosd_wayland **result, uint32_t color,
+                            const char *font_name, double font_size)
 {
-    if (g_osd) {
-        return -1; // Already initialized
-    }
     struct lucidosd_wayland *osd = calloc(1, sizeof(*osd));
     if (!osd) {
         return -4;
     }
-    osd->red = (color >> 24) & 0xFF;
-    osd->green = (color >> 16) & 0xFF;
-    osd->blue = (color >> 8) & 0xFF;
-    osd->alpha = color & 0xFF;
-    osd->font_size = font_size;
+    set_rgba(osd, color);
 
     osd->display = wl_display_connect(NULL);
     if (!osd->display) {
@@ -613,41 +632,17 @@ static int init_locked(uint32_t color, const char *font_name,
         return -6; // The compositor doesn't support layer-shell
     }
 
-    if (FT_Init_FreeType(&osd->ft) != 0 || !open_face(osd, font_name)) {
+    if (FT_Init_FreeType(&osd->ft) != 0 ||
+        lucidosd_wayland_set_font(osd, font_name, font_size) != 0) {
         free_osd(osd);
         return -4;
     }
 
-    g_osd = osd;
+    *result = osd;
     return 0;
 }
 
-int lucidosd_wayland_init(uint32_t color, const char *font_name,
-                          double font_size)
+void lucidosd_wayland_destroy(struct lucidosd_wayland *osd)
 {
-    pthread_mutex_lock(&g_lock);
-    int ret = init_locked(color, font_name, font_size);
-    pthread_mutex_unlock(&g_lock);
-    return ret;
-}
-
-int lucidosd_wayland_text(const char *message, lucidosd_position_t pos)
-{
-    pthread_mutex_lock(&g_lock);
-    int ret = text_locked(message, pos);
-    pthread_mutex_unlock(&g_lock);
-    return ret;
-}
-
-int lucidosd_wayland_cleanup(void)
-{
-    pthread_mutex_lock(&g_lock);
-    int ret = -1; // Not initialized
-    if (g_osd) {
-        free_osd(g_osd);
-        g_osd = NULL;
-        ret = 0;
-    }
-    pthread_mutex_unlock(&g_lock);
-    return ret;
+    free_osd(osd);
 }

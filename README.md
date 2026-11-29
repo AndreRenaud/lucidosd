@@ -88,32 +88,40 @@ x86_64-w64-mingw32-gcc app.c liblucidosd.a -static -pthread -lgdi32 -luser32
 int main(void)
 {
     // Red text with full opacity, 56 pixels high
-    int ret = lucidosd_init(0xFF0000FF, "Monaco", 56.0);
+    lucidosd_t *osd;
+    int ret = lucidosd_create(&osd, 0xFF0000FF, "Monaco", 56.0);
     if (ret != 0) {
-        fprintf(stderr, "lucidosd_init failed: %d\n", ret);
+        fprintf(stderr, "lucidosd_create failed: %d\n", ret);
         return 1;
     }
 
-    lucidosd_text("Volume 75%", OSD_TOP_CENTER, 0);
+    // Show the text for 2 seconds
+    lucidosd_text(osd, "Volume 75%", OSD_TOP_CENTER, 2000);
     sleep(3);
 
-    lucidosd_text("Volume 80%", OSD_TOP_CENTER, 0);
+    // Show the text until the next change, in green
+    lucidosd_set_color(osd, 0x00FF00FF);
+    lucidosd_text(osd, "Volume 80%", OSD_TOP_CENTER, 0);
     sleep(3);
 
-    lucidosd_cleanup();
+    lucidosd_destroy(osd);
     return 0;
 }
 ```
 
-The text shows immediately. It stays on the screen until the next
-`lucidosd_text()` call or `lucidosd_cleanup()`. You do not need an event
-loop.
+The text shows immediately. You do not need an event loop. Each OSD shows
+one text. To show more than one text at the same time, create more than one
+OSD.
 
 ## API
 
-### `int lucidosd_init(uint32_t color, const char *font_name, double font_size)`
+All functions except `lucidosd_create()` and `lucidosd_bar()` use an OSD
+that `lucidosd_create()` gives (type `lucidosd_t *`).
 
-Creates the OSD. Call it one time before the other functions.
+### `int lucidosd_create(lucidosd_t **osd, uint32_t color, const char *font_name, double font_size)`
+
+Creates an OSD and writes it to `*osd`. The OSD shows nothing until you call
+`lucidosd_text()`.
 
 - `color`: text colour as `0xRRGGBBAA`. For example, `0xFF0000FF` is red with
   full opacity and `0xFFFFFF80` is white with 50% opacity.
@@ -123,21 +131,43 @@ Creates the OSD. Call it one time before the other functions.
   it for HiDPI screens. It uses the display scale on macOS, Windows and
   Wayland, and the `Xft.dpi` setting on X11.
 
-### `int lucidosd_text(const char *message, lucidosd_position_t pos, int duration_ms)`
+### `int lucidosd_destroy(lucidosd_t *osd)`
+
+Removes the OSD from the screen and releases its resources. Do not use the
+OSD after this call.
+
+### `int lucidosd_text(lucidosd_t *osd, const char *message, lucidosd_position_t pos, int duration_ms)`
 
 Shows `message` at `pos`. The message replaces the text that shows now. Use
 `\n` to show more than one line.
 
 - `message`: UTF-8 text.
 - `pos`: one of the nine positions below.
-- `duration_ms`: not implemented. LucidOSD ignores this value.
+- `duration_ms`: the time in milliseconds until LucidOSD removes the text. If
+  the value is 0 or less, the text stays until the next `lucidosd_text()` or
+  `lucidosd_destroy()` call.
 
-### `int lucidosd_cleanup(void)`
+### `int lucidosd_set_color(lucidosd_t *osd, uint32_t color)`
 
-Removes the OSD and releases its resources. After this call, you can call
-`lucidosd_init()` again.
+Changes the text colour (`0xRRGGBBAA`).
 
-### `int lucidosd_bar(double value, lucidosd_position_t pos, int duration_ms)`
+### `int lucidosd_set_font(lucidosd_t *osd, const char *font_name, double font_size)`
+
+Changes the font and the font size. The parameters are the same as for
+`lucidosd_create()`.
+
+### `int lucidosd_set_offset(lucidosd_t *osd, int x, int y)`
+
+Changes the distance in logical pixels between the text and the edges of the
+work area. `x` is the distance from the left or the right edge. `y` is the
+distance from the top or the bottom edge. A centred position does not use
+the offset for that axis. The default is `LUCIDOSD_DEFAULT_OFFSET` (50) for
+`x` and `y`.
+
+If the OSD shows text, the `lucidosd_set_*()` functions draw it again
+immediately. A display timeout continues to run.
+
+### `int lucidosd_bar(lucidosd_t *osd, double value, lucidosd_position_t pos, int duration_ms)`
 
 Not implemented. `lucidosd.h` declares this function, but no backend
 contains it. If you call it, your program does not link.
@@ -152,33 +182,35 @@ OSD_BOTTOM_LEFT  OSD_BOTTOM_CENTER  OSD_BOTTOM_RIGHT
 
 LucidOSD puts the text in the work area of the primary monitor. The work area
 does not include the menu bar, the Dock, the taskbar and the desktop panels.
-The text is 50 logical pixels from the edges of the work area. On Wayland,
-the compositor selects the monitor.
+On Wayland, the compositor selects the monitor.
 
 ### Return values
 
 All functions return `0` on success, or a negative error code:
 
-| Code | `lucidosd_init` | `lucidosd_text` | `lucidosd_cleanup` |
-|---|---|---|---|
-| `-1` | Already initialized | Not initialized | Not initialized |
-| `-2` | `font_name` is `NULL` | `message` is `NULL` | |
-| `-3` | `font_size` is not more than 0 | `message` is not valid UTF-8 | |
-| `-4` | Cannot open the display or create the window | Windows and Wayland only: cannot draw the text | |
-| `-5` | macOS only: see [Threads](#threads) | | macOS only: see [Threads](#threads) |
+| Code | Meaning |
+|---|---|
+| `-1` | `osd` is `NULL` |
+| `-2` | `font_name` or `message` is `NULL`, or an offset is less than 0 |
+| `-3` | `font_size` is not more than 0, or `message` is not valid UTF-8 |
+| `-4` | Cannot open the display, create the window, load the font or draw the text |
+| `-5` | macOS only: see [Threads](#threads) |
 
 ### Threads
 
-You can call all functions from all threads. LucidOSD makes the calls occur
-one at a time.
+You can call all functions from all threads, for all OSDs. LucidOSD makes
+the calls for an OSD occur one at a time.
 
 macOS has these limits, because AppKit operates only on the main thread:
 
-- `lucidosd_init()` and `lucidosd_cleanup()` must run on the main thread. If
-  you call them on a different thread, the application must run its event
+- `lucidosd_create()` and `lucidosd_destroy()` must run on the main thread.
+  If you call them on a different thread, the application must run its event
   loop (`[NSApp run]`). If it does not, the functions return `-5`.
-- If you call `lucidosd_text()` on a different thread, LucidOSD sends the
-  change to the main thread and returns immediately.
+- If you call `lucidosd_text()` or a `lucidosd_set_*()` function on a
+  different thread, LucidOSD sends the change to the main thread and returns
+  immediately.
+- When a display timeout expires, LucidOSD removes the text immediately, also
+  when the main thread is busy.
 
 ## Test
 
@@ -193,10 +225,15 @@ scripts/test-all.sh                 # All of the above
 The container scripts use podman or docker. They write logs and screenshots
 to `build/<platform>/`.
 
-The GitHub Actions workflows run the tests on Linux, Windows and macOS. On the
-Windows and macOS runners, `scripts/visual_test.py` also examines the
-screen. It makes sure that the text shows in all nine positions, without a
-background box.
+`scripts/visual_test.py` examines the screen, in the containers and on the
+Windows and macOS CI runners. It makes sure that:
+
+- The text shows in all nine positions, without a background box.
+- The text goes away when its display timeout expires.
+- Two OSDs show at the same time.
+- The `lucidosd_set_*()` functions change the text on the screen.
+
+The GitHub Actions workflows run all the tests on Linux, Windows and macOS.
 
 Wine cannot show per-pixel transparency. Thus, in the Windows container, a
 black box shows behind the text. On real Windows, the box does not show.
@@ -206,11 +243,10 @@ black box shows behind the text. On real Windows, the box does not show.
 These XOSD functions are not in LucidOSD yet:
 
 - Percentage and slider bars (`lucidosd_bar()`).
-- A display timeout (`duration_ms`).
 - Hide, show and "is on screen" functions.
+- A function that waits until the text goes away.
 - Shadow and outline.
-- Changes to the offsets, colour or font after `lucidosd_init()`.
-- More than one OSD at the same time.
+- A scrolling display with more than one line position.
 - A command-line tool, as `osd_cat`.
 
 ## Files
@@ -220,14 +256,14 @@ These XOSD functions are not in LucidOSD yet:
 | `lucidosd.h` | Public API |
 | `lucidosd_cocoa.m` | macOS backend |
 | `lucidosd_win32.c` | Windows backend |
-| `lucidosd_linux.c` | Linux: selects the Wayland or the X11 backend |
+| `lucidosd_linux.c` | Linux: selects the Wayland or the X11 backend, and runs the display timeout |
 | `lucidosd_x11.c` | Linux X11 backend |
 | `lucidosd_wayland.c` | Linux Wayland backend |
 | `lucidosd_internal.h` | Code that all the backends use |
 | `protocols/` | Wayland protocol definitions |
 | `example.c` | Example program |
 | `tests/` | API tests (`test_api.c`) and the visual test program (`osd_show.c`) |
-| `scripts/` | Container tests |
+| `scripts/` | Container tests and the visual tests |
 | `.github/workflows/` | CI for Linux, Windows and macOS |
 
 ## License

@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
-"""Visual tests for LucidOSD on a real desktop (the Windows and macOS CI
-runners). Needs Pillow.
+"""Visual tests for LucidOSD. Needs Pillow.
 
-Usage: visual_test.py <osd_show executable> <output directory>
+Usage: visual_test.py [--grab CMD] [--prefix CMD] [--box-ok]
+                      <osd_show executable> <output directory>
 
-For each of the nine positions this takes a screenshot before the OSD is
-shown, while it is shown and after it has gone. Pixels that differ from both
-the before and after screenshots belong to the OSD; anything that changed
-for another reason (e.g. a clock) differs from only one of them. It then
-checks that:
-  - the OSD is in the expected ninth of the screen, and
-  - only the text was drawn: the changed pixels must fill well under the
-    area of their bounding box (an opaque box would fill all of it).
-Finally it checks that two lines of text are about twice as tall as one.
+On a real desktop (the Windows and macOS CI runners) screenshots come from
+Pillow. In the containers, --grab gives a command that saves a screenshot to
+the PNG file in its last argument, --prefix runs osd_show through e.g. wine,
+and --box-ok accepts an opaque box behind the text (a Wine limitation).
+
+Each test takes a screenshot before the OSD is shown, while it is shown and
+after it has gone. Pixels that differ from both the before and after
+screenshots belong to the OSD; anything that changed for another reason
+(e.g. a clock) differs from only one of them. The tests check that:
+  - at each of the nine positions, the OSD is in the expected ninth of the
+    screen, and only the text is drawn: the changed pixels fill well under
+    the area of their bounding box (an opaque box would fill all of it),
+  - two lines of text are about twice as tall as one,
+  - text with a duration goes away when it expires,
+  - two OSDs show at the same time,
+  - lucidosd_set_offset() moves the text, and
+  - lucidosd_set_color() and lucidosd_set_font() change text that is shown.
 
 System UI along the top and bottom edges (menu bar, Dock, taskbar) can
 change while a test runs, so those bands are ignored; the OSD is always
@@ -22,12 +30,15 @@ Screenshots (and the masks of changed pixels) are saved to the output
 directory. Exits non-zero on failure.
 """
 
+import argparse
 import os
+import shlex
 import subprocess
 import sys
+import tempfile
 import time
 
-from PIL import Image, ImageChops, ImageGrab
+from PIL import Image, ImageChops
 
 POSITIONS = [
     "TOP_LEFT", "TOP_CENTER", "TOP_RIGHT",
@@ -42,51 +53,77 @@ MIN_PIXELS = 200      # Fewer changed pixels than this: nothing was shown
 MAX_FILL = 0.7        # Text fills well under this much of its bounding box
 IGNORE_TOP = 0.05     # Fraction of the screen height to ignore at the top
 IGNORE_BOTTOM = 0.10  # ... and at the bottom
+SETTLE = 1.0          # Seconds to wait before a screenshot
+
+ARGS = None
 
 
 def grab():
+    if ARGS.grab:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "grab.png")
+            subprocess.run(shlex.split(ARGS.grab) + [path], check=True)
+            return Image.open(path).convert("RGB")
+    from PIL import ImageGrab
     # include_layered_windows: on Windows, capture layered (translucent)
     # windows such as the OSD; ignored elsewhere
     return ImageGrab.grab(include_layered_windows=True).convert("RGB")
 
 
 def changed_mask(a, b):
-    """1-bit mask of pixels whose largest channel difference is large."""
+    """1-bit mask of pixels whose largest channel difference is large,
+    leaving out the system UI bands."""
     r, g, b_ = ImageChops.difference(a, b).split()
     biggest = ImageChops.lighter(ImageChops.lighter(r, g), b_)
-    return biggest.point(lambda v: 255 if v > DIFF_THRESHOLD else 0, "1")
-
-
-def show(exe, text, position, out_dir, name):
-    """Shows the OSD and returns (mask of its pixels, screenshot)."""
-    before = grab()
-    proc = subprocess.Popen(
-        [exe, text, COLOR, FONT, SIZE, position],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    line = proc.stdout.readline().strip()
-    if not line.startswith("SHOWN"):
-        proc.kill()
-        raise RuntimeError(f"osd_show failed: {line!r}")
-    time.sleep(1)
-    during = grab()
-    proc.stdin.write("\n")
-    proc.stdin.flush()
-    proc.wait(timeout=15)
-    time.sleep(1)
-    after = grab()
-
-    mask = ImageChops.logical_and(changed_mask(before, during),
-                                  changed_mask(after, during))
-    # Ignore the system UI bands (menu bar, Dock, taskbar)
+    mask = biggest.point(lambda v: 255 if v > DIFF_THRESHOLD else 0, "1")
     width, height = mask.size
     blank = Image.new("1", (width, height), 0)
     top = int(height * IGNORE_TOP)
     bottom = int(height * (1 - IGNORE_BOTTOM))
     mask.paste(blank.crop((0, 0, width, top)), (0, 0))
     mask.paste(blank.crop((0, bottom, width, height)), (0, bottom))
+    return mask
 
-    during.save(os.path.join(out_dir, f"{name}.png"))
-    mask.save(os.path.join(out_dir, f"{name}-mask.png"))
+
+class Osd:
+    """Runs osd_show for one position until close() is called."""
+
+    def __init__(self, text, position, *options):
+        command = shlex.split(ARGS.prefix) + [
+            ARGS.exe, text, COLOR, FONT, SIZE, position, *options]
+        self.proc = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            text=True)
+        line = ""
+        while not line.startswith(("SHOWN", "ERROR")):
+            line = self.proc.stdout.readline()
+            if not line:
+                break
+            line = line.strip()
+        if not line.startswith("SHOWN"):
+            self.proc.kill()
+            raise RuntimeError(f"osd_show failed: {line!r}")
+
+    def close(self):
+        self.proc.stdin.write("\n")
+        self.proc.stdin.flush()
+        self.proc.wait(timeout=30)
+
+
+def show(text, position, name, *options):
+    """Shows the OSD and returns (mask of its pixels, screenshot)."""
+    before = grab()
+    osd = Osd(text, position, *options)
+    time.sleep(SETTLE)
+    during = grab()
+    osd.close()
+    time.sleep(SETTLE)
+    after = grab()
+
+    mask = ImageChops.logical_and(changed_mask(before, during),
+                                  changed_mask(after, during))
+    during.save(os.path.join(ARGS.out_dir, f"{name}.png"))
+    mask.save(os.path.join(ARGS.out_dir, f"{name}-mask.png"))
     return mask, during
 
 
@@ -94,23 +131,41 @@ def count(mask):
     return mask.convert("L").histogram()[255]
 
 
+def count_in(mask, box):
+    return count(mask.crop(box))
+
+
 def main():
-    if len(sys.argv) != 3:
-        print(__doc__)
-        return 2
-    exe, out_dir = os.path.abspath(sys.argv[1]), sys.argv[2]
-    os.makedirs(out_dir, exist_ok=True)
+    global ARGS
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--grab", help="screenshot command")
+    parser.add_argument("--prefix", default="", help="run osd_show with")
+    parser.add_argument("--box-ok", action="store_true",
+                        help="accept an opaque box behind the text")
+    parser.add_argument("exe")
+    parser.add_argument("out_dir")
+    ARGS = parser.parse_args()
+    if not ARGS.prefix:
+        ARGS.exe = os.path.abspath(ARGS.exe)
+    os.makedirs(ARGS.out_dir, exist_ok=True)
     failures = 0
 
-    def check(ok, message):
+    def check(ok, message, todo=None):
         nonlocal failures
+        if not ok and todo:
+            print(f"ok - {message} # TODO {todo}", flush=True)
+            return
         print(("ok - " if ok else "not ok - ") + message, flush=True)
         if not ok:
             failures += 1
 
+    # --- The nine positions
+    masks = {}
     for index, position in enumerate(POSITIONS):
-        mask, shot = show(exe, "LucidOSD", position, out_dir,
-                          f"{index}-{position}")
+        mask, shot = show("LucidOSD", position, f"{index}-{position}")
+        masks[position] = mask
         pixels = count(mask)
         box = mask.getbbox()
         if pixels < MIN_PIXELS or not box:
@@ -128,18 +183,86 @@ def main():
         fill = pixels / ((box[2] - box[0]) * (box[3] - box[1]))
         check(fill < MAX_FILL,
               f"{position}: only text drawn, no box (fills {fill:.0%} of "
-              f"its bounds)")
+              f"its bounds)",
+              todo="known Wine limitation" if ARGS.box_ok else None)
 
-    # Multi-line layout: two lines should be about twice as tall as one
-    single, _ = show(exe, "Line", "MIDDLE_CENTER", out_dir, "single-line")
-    double, _ = show(exe, "Line\nLine", "MIDDLE_CENTER", out_dir, "two-lines")
+    # --- Multi-line layout: two lines should be about twice as tall as one
+    single, _ = show("Line", "MIDDLE_CENTER", "single-line")
+    double, _ = show("Line\nLine", "MIDDLE_CENTER", "two-lines")
     one, two = single.getbbox(), double.getbbox()
     if one and two:
         ratio = (two[3] - two[1]) / (one[3] - one[1])
-        check(1.6 <= ratio <= 2.8,
+        # An opaque box (Wine) adds the same padding to both
+        low = 1.4 if ARGS.box_ok else 1.6
+        check(low <= ratio <= 2.8,
               f"two lines are about twice as tall as one (x{ratio:.2f})")
     else:
         check(False, "multi-line text visible")
+
+    # --- Display timeout: shown at first, gone when it expires, while
+    # osd_show is still running
+    before = grab()
+    osd = Osd("LucidOSD", "MIDDLE_CENTER", "duration=2000")
+    time.sleep(0.5)
+    during = grab()
+    time.sleep(3.5)
+    expired = grab()
+    osd.close()
+    during.save(os.path.join(ARGS.out_dir, "timeout-shown.png"))
+    expired.save(os.path.join(ARGS.out_dir, "timeout-expired.png"))
+    shown_mask = changed_mask(before, during)
+    box = shown_mask.getbbox()
+    shown = count(shown_mask)
+    left = count_in(changed_mask(before, expired), box) if box else 0
+    check(shown >= MIN_PIXELS and left < MIN_PIXELS // 4,
+          f"text goes away when its duration expires ({shown} pixels "
+          f"shown, {left} left)")
+
+    # --- Two OSDs at the same time
+    mask, shot = show("Left", "MIDDLE_LEFT", "two-osds",
+                      "second=MIDDLE_RIGHT:Right")
+    width, height = shot.size
+    left = count_in(mask, (0, 0, width // 3, height))
+    right = count_in(mask, (width * 2 // 3, 0, width, height))
+    check(left >= MIN_PIXELS and right >= MIN_PIXELS,
+          f"two OSDs show at the same time ({left} and {right} pixels)")
+
+    # --- Offsets: a 300 x 200 change moves the text in that proportion,
+    # whatever the screen's scale
+    near, _ = show("LucidOSD", "TOP_LEFT", "offset-near", "offset=100,100")
+    far, _ = show("LucidOSD", "TOP_LEFT", "offset-far", "offset=400,300")
+    a, b = near.getbbox(), far.getbbox()
+    if a and b:
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        check(dy > 0 and 1.2 <= dx / dy <= 1.8,
+              f"lucidosd_set_offset moves the text (by {dx},{dy})")
+    else:
+        check(False, "lucidosd_set_offset: text visible")
+
+    # --- Appearance changes on text that is shown: red to green, and twice
+    # the size
+    mask, shot = show("LucidOSD", "MIDDLE_CENTER", "appearance",
+                      "recolor=00FF00FF", "resize=96")
+    base, box = masks["MIDDLE_CENTER"].getbbox(), mask.getbbox()
+    low = 1.4 if ARGS.box_ok else 1.6  # See the multi-line test
+    red = green = 0
+    if box:
+        for (r, g, b_), m in zip(shot.crop(box).getdata(),
+                                 mask.crop(box).getdata()):
+            if m and max(r, g, b_) > 128:
+                if g > r + 64 and g > b_ + 64:
+                    green += 1
+                elif r > g + 64 and r > b_ + 64:
+                    red += 1
+    check(green >= MIN_PIXELS and green > red * 5,
+          f"lucidosd_set_color changes the text colour ({green} green, "
+          f"{red} red pixels)")
+    if base and box:
+        ratio = (box[3] - box[1]) / (base[3] - base[1])
+        check(low <= ratio <= 2.6,
+              f"lucidosd_set_font changes the text size (x{ratio:.2f})")
+    else:
+        check(False, "lucidosd_set_font: text visible")
 
     print(f"# {failures} failure(s)" if failures else "# all checks passed")
     return 1 if failures else 0

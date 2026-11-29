@@ -6,3 +6,4 @@ liblucidosd.a
 /tests/test_api
 /tests/osd_show
 /gen/
+__pycache__/

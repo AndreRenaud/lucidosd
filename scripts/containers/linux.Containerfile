@@ -13,7 +13,7 @@ RUN apt-get update && \
         libwayland-dev wayland-protocols \
         fonts-dejavu-core \
         xvfb x11-apps x11-utils x11-xserver-utils picom imagemagick \
-        sway swaybg grim && \
+        sway swaybg grim python3-pil && \
     rm -rf /var/lib/apt/lists/*
 
 FROM test AS desktop
