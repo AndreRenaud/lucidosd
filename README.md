@@ -173,7 +173,8 @@ scripts/test-all.sh                 # all of the above
 ```
 
 The container scripts use podman (or docker) and write logs and screenshots
-to `build/<platform>/`. Wine can't show per-pixel transparency, so the Windows
+to `build/<platform>/`. On the Windows and macOS CI runners,
+`scripts/visual_test.py` checks every position on a real desktop. Wine can't show per-pixel transparency, so the Windows
 container draws a black box behind the text; the Windows GitHub Actions
 workflow tests on a real Windows desktop instead.
 

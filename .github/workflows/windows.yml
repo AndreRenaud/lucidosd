@@ -28,6 +28,20 @@ jobs:
       - name: API tests
         run: ./tests/test_api.exe
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Visual tests
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          # The runner's console window would otherwise cover the desktop
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          Start-Sleep -Seconds 2
+          python -m pip install --quiet pillow
+          python scripts/visual_test.py tests/osd_show.exe build/windows-visual
+
       - name: Screenshot
         if: always()
         shell: pwsh
@@ -40,4 +54,5 @@ jobs:
           path: |
             docs/screenshots/windows.png
             build/windows-screenshot/
+            build/windows-visual/
           if-no-files-found: ignore
