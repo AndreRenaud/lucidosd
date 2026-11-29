@@ -75,7 +75,17 @@ start_xvfb() {
     return 1
 }
 
-# Saves a screenshot of the whole X display to the given PNG file
+# Saves a screenshot of the whole X display to the given PNG file. While a
+# compositing manager is running (COMPOSITED=1), captures the Composite
+# overlay window it draws into (see capture_overlay.c).
 screenshot() {
-    xwd -root -silent | convert xwd:- "png:$1"
+    if [[ ${COMPOSITED:-0} == 1 ]]; then
+        if [[ ! -x /tmp/capture_overlay ]]; then
+            cc -o /tmp/capture_overlay \
+                "$SRC/scripts/in-container/capture_overlay.c" -lX11 -lXcomposite
+        fi
+        /tmp/capture_overlay | convert ppm:- "png:$1"
+    else
+        xwd -root -silent | convert xwd:- "png:$1"
+    fi
 }

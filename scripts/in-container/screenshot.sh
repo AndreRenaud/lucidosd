@@ -53,6 +53,8 @@ EOF
     xfdesktop >"$OUT/xfdesktop.log" 2>&1 &
     xfce4-panel >"$OUT/xfce4-panel.log" 2>&1 &
     sleep 5 # let the panel and wallpaper appear
+    # xfwm4 is a compositing manager, so capture its composited output
+    COMPOSITED=1
 
     # Top-left: the OSD under the "Applications" menu
     POSITION=TOP_LEFT

@@ -1,20 +1,26 @@
 // X11 backend for LucidOSD.
 //
 // The OSD is an override-redirect window (so the window manager neither
-// decorates nor focuses it) whose background colour is the text colour. The
-// window's bounding shape is set to the outline of the rendered text using
-// the X Shape extension, and its input shape is emptied so that clicks pass
-// straight through. Because the X server paints the window background
-// itself, no client-side event processing is required to keep it visible.
+// decorates nor focuses it) with an empty input shape, so that clicks pass
+// straight through. It is drawn in one of two ways:
 //
-// Translucency is requested via _NET_WM_WINDOW_OPACITY, which only takes
-// effect when a compositing manager is running.
+// - With a compositing manager and a 32-bit ARGB visual, the window is
+//   translucent: antialiased text is rendered with per-pixel alpha into a
+//   pixmap that becomes the window's background.
+// - Otherwise the window's background colour is the text colour, and its
+//   bounding shape is set to the outline of the text (X Shape extension).
+//   Translucency is then only possible via _NET_WM_WINDOW_OPACITY.
+//
+// Either way the X server paints the window from its background, so no
+// client-side event processing is required to keep it visible. The mode is
+// chosen in lucidosd_init().
 //
 // Threading: all functions may be called from any thread. They are
 // serialised with a mutex, and LucidOSD uses its own X connection, so no
 // XInitThreads() call is needed.
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -36,6 +42,12 @@ struct lucidosd_x11 {
     double scale;  // HiDPI scale factor (Xft.dpi / 96)
     int padding;   // LUCIDOSD_PADDING, scaled
     int margin;    // LUCIDOSD_MARGIN, scaled
+
+    // Translucent (ARGB) mode
+    int argb;
+    Visual *visual;
+    Colormap colormap;
+    XftColor text_color;
 };
 
 // HiDPI scale factor: the standard Xft.dpi resource relative to 96 DPI,
@@ -154,8 +166,30 @@ static void set_atom_property(Display *dpy, Window win, const char *name,
                     (unsigned char *)&val, 1);
 }
 
+// Returns non-zero (and the visual) if a compositing manager is running
+// and there is a 32-bit visual with an alpha channel to draw translucently
+static int find_argb_visual(Display *dpy, int screen, Visual **visual)
+{
+    char name[32];
+    snprintf(name, sizeof(name), "_NET_WM_CM_S%d", screen);
+    if (XGetSelectionOwner(dpy, XInternAtom(dpy, name, False)) == None) {
+        return 0; // No compositing manager
+    }
+    XVisualInfo info;
+    if (!XMatchVisualInfo(dpy, screen, 32, TrueColor, &info)) {
+        return 0;
+    }
+    XRenderPictFormat *format = XRenderFindVisualFormat(dpy, info.visual);
+    if (!format || format->type != PictTypeDirect ||
+        !format->direct.alphaMask) {
+        return 0;
+    }
+    *visual = info.visual;
+    return 1;
+}
+
 static XftFont *open_font(Display *dpy, int screen, const char *font_name,
-                          double font_size)
+                          double font_size, int antialias)
 {
     // Make Xft free fonts as soon as they are closed, rather than caching
     // them until XCloseDisplay. Otherwise Xft frees the cached glyphs from
@@ -171,12 +205,13 @@ static XftFont *open_font(Display *dpy, int screen, const char *font_name,
     }
 
     // Ask for the requested family first, falling back to any monospace
-    // font (to match the Cocoa backend). Antialiasing is disabled since the
-    // glyphs are only used to build a 1-bit shape mask.
+    // font (to match the Cocoa backend). Without translucency antialiasing
+    // is disabled, since the glyphs only build a 1-bit shape mask.
     return XftFontOpen(dpy, screen, XFT_FAMILY, XftTypeString, font_name,
                        XFT_FAMILY, XftTypeString, "monospace",
                        XFT_PIXEL_SIZE, XftTypeDouble, font_size,
-                       XFT_ANTIALIAS, XftTypeBool, False, NULL);
+                       XFT_ANTIALIAS, XftTypeBool, antialias ? True : False,
+                       NULL);
 }
 
 static void free_osd(struct lucidosd_x11 *osd)
@@ -190,6 +225,11 @@ static void free_osd(struct lucidosd_x11 *osd)
         }
         if (osd->win) {
             XDestroyWindow(osd->dpy, osd->win);
+        }
+        if (osd->argb && osd->colormap) {
+            XftColorFree(osd->dpy, osd->visual, osd->colormap,
+                         &osd->text_color);
+            XFreeColormap(osd->dpy, osd->colormap);
         }
         XCloseDisplay(osd->dpy);
     }
@@ -228,40 +268,70 @@ static int init_locked(uint32_t color, const char *font_name,
         return -4; // Shape extension is required
     }
 
+    Window root = RootWindow(osd->dpy, osd->screen);
+    osd->argb = find_argb_visual(osd->dpy, osd->screen, &osd->visual);
+
     // font_size is in logical pixels; scale it for HiDPI screens
     osd->scale = get_scale(osd->dpy);
     osd->padding = (int)(LUCIDOSD_PADDING * osd->scale + 0.5);
     osd->margin = (int)(LUCIDOSD_MARGIN * osd->scale + 0.5);
     osd->font = open_font(osd->dpy, osd->screen, font_name,
-                          font_size * osd->scale);
+                          font_size * osd->scale, osd->argb);
     if (!osd->font) {
         free_osd(osd);
         return -4;
     }
 
-    // Convert the RGBA colour into a pixel value for the default visual
-    XColor xc;
-    xc.red = ((color >> 24) & 0xFF) * 257;
-    xc.green = ((color >> 16) & 0xFF) * 257;
-    xc.blue = ((color >> 8) & 0xFF) * 257;
-    xc.flags = DoRed | DoGreen | DoBlue;
-    Colormap cmap = DefaultColormap(osd->dpy, osd->screen);
-    if (!XAllocColor(osd->dpy, cmap, &xc)) {
-        xc.pixel = WhitePixel(osd->dpy, osd->screen);
-    }
+    unsigned int red = (color >> 24) & 0xFF;
+    unsigned int green = (color >> 16) & 0xFF;
+    unsigned int blue = (color >> 8) & 0xFF;
+    unsigned int alpha = color & 0xFF;
 
     XSetWindowAttributes attrs;
     memset(&attrs, 0, sizeof(attrs));
     attrs.override_redirect = True;
-    attrs.background_pixel = xc.pixel;
     attrs.border_pixel = 0;
     attrs.event_mask = 0;
+    unsigned long mask =
+        CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWEventMask;
 
-    osd->win = XCreateWindow(
-        osd->dpy, RootWindow(osd->dpy, osd->screen), 0, 0, 1, 1, 0,
-        CopyFromParent, InputOutput, CopyFromParent,
-        CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWEventMask,
-        &attrs);
+    if (osd->argb) {
+        // Translucent: transparent background, text drawn with alpha
+        osd->colormap =
+            XCreateColormap(osd->dpy, root, osd->visual, AllocNone);
+        attrs.colormap = osd->colormap;
+        attrs.background_pixel = 0;
+        mask |= CWColormap;
+
+        // XRender colours are premultiplied
+        XRenderColor rc;
+        rc.red = (unsigned short)(red * alpha * 257 / 255);
+        rc.green = (unsigned short)(green * alpha * 257 / 255);
+        rc.blue = (unsigned short)(blue * alpha * 257 / 255);
+        rc.alpha = (unsigned short)(alpha * 257);
+        if (!XftColorAllocValue(osd->dpy, osd->visual, osd->colormap, &rc,
+                                &osd->text_color)) {
+            free_osd(osd);
+            return -4;
+        }
+        osd->win = XCreateWindow(osd->dpy, root, 0, 0, 1, 1, 0, 32,
+                                 InputOutput, osd->visual, mask, &attrs);
+    } else {
+        // Shaped: the background colour is the text colour
+        XColor xc;
+        xc.red = red * 257;
+        xc.green = green * 257;
+        xc.blue = blue * 257;
+        xc.flags = DoRed | DoGreen | DoBlue;
+        Colormap cmap = DefaultColormap(osd->dpy, osd->screen);
+        if (!XAllocColor(osd->dpy, cmap, &xc)) {
+            xc.pixel = WhitePixel(osd->dpy, osd->screen);
+        }
+        attrs.background_pixel = xc.pixel;
+        osd->win =
+            XCreateWindow(osd->dpy, root, 0, 0, 1, 1, 0, CopyFromParent,
+                          InputOutput, CopyFromParent, mask, &attrs);
+    }
     if (!osd->win) {
         free_osd(osd);
         return -4;
@@ -273,12 +343,15 @@ static int init_locked(uint32_t color, const char *font_name,
     set_atom_property(osd->dpy, osd->win, "_NET_WM_WINDOW_TYPE",
                       "_NET_WM_WINDOW_TYPE_NOTIFICATION");
 
-    // Opacity is honoured by compositing managers (ignored otherwise)
-    unsigned long opacity = (color & 0xFF) * 0x01010101UL;
-    XChangeProperty(osd->dpy, osd->win,
-                    XInternAtom(osd->dpy, "_NET_WM_WINDOW_OPACITY", False),
-                    XA_CARDINAL, 32, PropModeReplace,
-                    (unsigned char *)&opacity, 1);
+    if (!osd->argb) {
+        // Opacity for the shaped window: honoured by compositing managers,
+        // ignored otherwise. (Translucent windows carry alpha per pixel.)
+        unsigned long opacity = alpha * 0x01010101UL;
+        XChangeProperty(osd->dpy, osd->win,
+                        XInternAtom(osd->dpy, "_NET_WM_WINDOW_OPACITY", False),
+                        XA_CARDINAL, 32, PropModeReplace,
+                        (unsigned char *)&opacity, 1);
+    }
 
     // Make the window click-through by giving it an empty input shape
     // (requires Shape 1.1 or later)
@@ -290,6 +363,26 @@ static int init_locked(uint32_t color, const char *font_name,
     XSync(osd->dpy, False);
     g_osd = osd;
     return 0;
+}
+
+// Draws each line of message, starting at (x, top)
+static void draw_lines(XftDraw *draw, XftColor *color, XftFont *font, int x,
+                       int top, const char *message)
+{
+    int line_height = font->ascent + font->descent;
+    int y = top + font->ascent;
+    const char *line = message;
+    for (;;) {
+        const char *nl = strchr(line, '\n');
+        int len = nl ? (int)(nl - line) : (int)strlen(line);
+        XftDrawStringUtf8(draw, color, font, x, y, (const FcChar8 *)line,
+                          len);
+        if (!nl) {
+            break;
+        }
+        line = nl + 1;
+        y += line_height;
+    }
 }
 
 static int text_locked(const char *message, lucidosd_position_t pos)
@@ -334,39 +427,44 @@ static int text_locked(const char *message, lucidosd_position_t pos)
     int win_w = text_w + pad * 2;
     int win_h = lines * line_height + pad * 2;
 
-    // Render the text into a 1-bit mask and use it as the window shape
-    Pixmap mask = XCreatePixmap(dpy, g_osd->win, win_w, win_h, 1);
-    GC gc = XCreateGC(dpy, mask, 0, NULL);
-    XSetForeground(dpy, gc, 0);
-    XFillRectangle(dpy, mask, gc, 0, 0, win_w, win_h);
-    XFreeGC(dpy, gc);
-
-    XftDraw *draw = XftDrawCreateBitmap(dpy, mask);
-    if (draw) {
-        XftColor on;
-        memset(&on, 0, sizeof(on));
-        on.pixel = 1;
-        on.color.red = on.color.green = on.color.blue = 0xFFFF;
-        on.color.alpha = 0xFFFF;
-
-        int y = pad + font->ascent;
-        line = message;
-        for (;;) {
-            const char *nl = strchr(line, '\n');
-            int len = nl ? (int)(nl - line) : (int)strlen(line);
-            XftDrawStringUtf8(draw, &on, font, pad, y,
-                              (const FcChar8 *)line, len);
-            if (!nl) {
-                break;
-            }
-            line = nl + 1;
-            y += line_height;
+    if (g_osd->argb) {
+        // Render antialiased text with alpha into a transparent pixmap and
+        // make it the window background
+        Pixmap pixmap = XCreatePixmap(dpy, g_osd->win, win_w, win_h, 32);
+        XftDraw *draw =
+            XftDrawCreate(dpy, pixmap, g_osd->visual, g_osd->colormap);
+        if (draw) {
+            XRenderColor clear = {0, 0, 0, 0};
+            XRenderFillRectangle(dpy, PictOpSrc, XftDrawPicture(draw),
+                                 &clear, 0, 0, win_w, win_h);
+            draw_lines(draw, &g_osd->text_color, font, pad, pad, message);
+            XftDrawDestroy(draw);
         }
-        XftDrawDestroy(draw);
-    }
+        XSetWindowBackgroundPixmap(dpy, g_osd->win, pixmap);
+        XFreePixmap(dpy, pixmap);
+    } else {
+        // Render the text into a 1-bit mask and use it as the window shape
+        Pixmap mask = XCreatePixmap(dpy, g_osd->win, win_w, win_h, 1);
+        GC gc = XCreateGC(dpy, mask, 0, NULL);
+        XSetForeground(dpy, gc, 0);
+        XFillRectangle(dpy, mask, gc, 0, 0, win_w, win_h);
+        XFreeGC(dpy, gc);
 
-    XShapeCombineMask(dpy, g_osd->win, ShapeBounding, 0, 0, mask, ShapeSet);
-    XFreePixmap(dpy, mask);
+        XftDraw *draw = XftDrawCreateBitmap(dpy, mask);
+        if (draw) {
+            XftColor on;
+            memset(&on, 0, sizeof(on));
+            on.pixel = 1;
+            on.color.red = on.color.green = on.color.blue = 0xFFFF;
+            on.color.alpha = 0xFFFF;
+            draw_lines(draw, &on, font, pad, pad, message);
+            XftDrawDestroy(draw);
+        }
+
+        XShapeCombineMask(dpy, g_osd->win, ShapeBounding, 0, 0, mask,
+                          ShapeSet);
+        XFreePixmap(dpy, mask);
+    }
 
     // Position the window within the primary monitor's work area
     struct rect area = get_work_area(dpy, g_osd->screen);

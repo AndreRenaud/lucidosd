@@ -159,6 +159,34 @@ if [[ $PLATFORM == linux ]]; then
     xrandr --delmonitor LEFT
     xrandr --delmonitor RIGHT
     xprop -root -remove _NET_WORKAREA
+
+    log "Translucency test (compositing manager running)"
+    picom --backend xrender --no-fading-openclose >"$OUT/picom.log" 2>&1 &
+    compositor=$!
+    sleep 2
+    COMPOSITED=1
+    shot="$OUT/screenshots/composited-TOP_LEFT.png"
+    capture_single TOP_LEFT "$shot"
+    COMPOSITED=0
+    kill "$compositor" 2>/dev/null || true
+    wait "$compositor" 2>/dev/null || true
+
+    total=$(count_color '#FF0000' "$shot")
+    black=$(count_color '#000000' "$shot")
+    # Antialiased edges blend red into the background: pixels that are
+    # neither (close to) red nor the background colour
+    background=$(convert "$shot" -format '%[pixel:p{5,5}]' info:)
+    blended=$(convert "$shot" -alpha opaque -fuzz 15% -transparent '#FF0000' \
+        -transparent "$background" -alpha extract \
+        -format '%[fx:int(mean*w*h+0.5)]' info:)
+    if ((total > 200 && black * 10 < total && blended > 100)); then
+        echo "ok - translucent antialiased text ($total text pixels," \
+            "$blended blended, $black black)"
+    else
+        echo "not ok - translucent antialiased text ($total text pixels," \
+            "$blended blended, $black black)"
+        FAILED=1
+    fi
 fi
 
 # Height in pixels of the text (pure red) in a screenshot
