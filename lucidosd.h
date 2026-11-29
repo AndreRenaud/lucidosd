@@ -35,7 +35,8 @@ int lucidosd_init(uint32_t color, const char *font_name, double font_size);
 int lucidosd_cleanup(void);
 
 // lucidosd_text displays a message on the screen at the specified position.
-// @param message The message to display.
+// The message replaces the current text. Use '\n' for more than one line.
+// @param message The message to display (UTF-8).
 // @param pos The position on the screen where the message will be displayed.
 // @param duration_ms The duration in milliseconds for which the message will
 // be displayed (currently ignored - displays until changed).
@@ -43,7 +44,9 @@ int lucidosd_cleanup(void);
 int lucidosd_text(const char *message, lucidosd_position_t pos,
                   int duration_ms);
 
-// lucidosd_bar displays a progress bar on the screen (not yet implemented).
+// lucidosd_bar displays a progress bar on the screen.
+// Not implemented: no backend defines this function, so a call to it does
+// not link.
 // @param value The value to display (0.0 to 1.0).
 // @param pos The position on the screen where the bar will be displayed.
 // @param duration_ms The duration in milliseconds for which the bar will be

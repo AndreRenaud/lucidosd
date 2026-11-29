@@ -1,14 +1,9 @@
 # LucidOSD
 
-A modern, cross-platform library for creating on-screen display (OSD) text overlays, similar to traditional television displays. LucidOSD is the successor to XOSD, offering enhanced functionality and broader platform support.
-
-## Features
-
-- **Cross-Platform**: Runs on Windows, macOS, and Linux
-- **Modern Architecture**: Clean, efficient codebase built from the ground up
-- **Television-Style OSD**: Classic on-screen display text rendering
-- **Lightweight**: Minimal resource usage and dependencies
-- **Easy Integration**: Simple API for quick implementation
+LucidOSD is a small C library that shows on-screen display (OSD) text, as on
+a television. The text shows above all other windows and does not receive
+mouse clicks. LucidOSD is similar to XOSD, but it also operates on macOS,
+Windows and Wayland.
 
 ## Screenshots
 
@@ -25,306 +20,216 @@ A modern, cross-platform library for creating on-screen display (OSD) text overl
   </tr>
 </table>
 
-The screenshots are taken by the GitHub Actions workflows. Run
-`scripts/screenshots.sh` to fetch them for the current (pushed) commit, or
-`scripts/screenshots.sh --local` to capture them on this machine.
+## Platforms
 
-## Supported Platforms
+| Platform | Backend | Notes |
+|---|---|---|
+| macOS | Cocoa | Shows on all Spaces and above full-screen apps. |
+| Windows | Win32 layered window | Per-monitor DPI aware. |
+| Linux | X11 | With a compositor, the text is translucent and antialiased. Without a compositor, the text is opaque and not antialiased. |
+| Linux | Wayland | Needs the `wlr-layer-shell` protocol (sway, Hyprland, KDE and other wlroots compositors). |
 
-- **Windows** - Native Win32 API support
-- **macOS** - Cocoa framework integration
-- **Linux** - X11, and native Wayland on compositors with the
-  `wlr-layer-shell` protocol (sway, Hyprland, KDE and other wlroots-based
-  compositors). Other Wayland compositors (e.g. GNOME) use X11 via XWayland.
-  Set `LUCIDOSD_BACKEND=x11` or `LUCIDOSD_BACKEND=wayland` to force one.
+On Linux, LucidOSD uses Wayland when `WAYLAND_DISPLAY` is set and the
+compositor supports `wlr-layer-shell`. If not, it uses X11. GNOME does not
+support `wlr-layer-shell`, thus on GNOME LucidOSD uses X11 through XWayland.
+To select a backend, set `LUCIDOSD_BACKEND=x11` or `LUCIDOSD_BACKEND=wayland`.
 
-## Quick Start
-
-### Building
-
-```bash
-make            # macOS or Linux
-./example
-```
-
-To cross-compile for Windows with mingw-w64:
-
-```bash
-make OS=Windows CC=x86_64-w64-mingw32-gcc
-```
-
-### Basic Usage
-
-The library provides a simple C interface for displaying OSD text:
-
-```c
-#include "lucidosd.h"
-#include <stdio.h>
-
-int main() {
-    // Initialize OSD with red color, Monaco font, size 56
-    uint32_t red_color = 0xFF0000FF; // Red with full alpha (RGBA format)
-    int result = lucidosd_init(red_color, "Monaco", 56.0);
-    
-    if (result != 0) {
-        printf("Failed to initialize LucidOSD: %d\n", result);
-        return 1;
-    }
-    
-    // Display text at top center of screen
-    result = lucidosd_text("Volume: 75%", OSD_TOP_CENTER, 0);
-    if (result != 0) {
-        printf("Failed to display text: %d\n", result);
-        return 1;
-    }
-    
-    // Text is automatically visible! No manual event processing needed.
-    // Just sleep to keep it displayed for 3 seconds
-    sleep(3);
-    
-    // Cleanup
-    lucidosd_cleanup();
-    return 0;
-}
-```
-
-### Complete Example
-
-Here's a more complete example showing proper event processing:
-
-```c
-#include "lucidosd.h"
-#include <stdio.h>
-#include <unistd.h>
-
-int main() {
-    // Initialize with semi-transparent green
-    uint32_t green_color = 0x00FF00A0; // Green with transparency
-    int result = lucidosd_init(green_color, "Monaco", 56.0);
-    
-    if (result != 0) {
-        printf("Failed to initialize: %d\n", result);
-        return 1;
-    }
-    
-    // Display initial message
-    lucidosd_text("System Starting...", OSD_TOP_CENTER, 0);
-    sleep(2); // Show for 2 seconds - no manual event processing needed!
-    
-    // Update the message
-    lucidosd_text("Ready!", OSD_TOP_CENTER, 0);
-    sleep(1); // Show for 1 second
-    
-    // Clean up
-    lucidosd_cleanup();
-    return 0;
-}
-```
-
-## Project Structure
-
-- `lucidosd.h` - Public C API header
-- `lucidosd_cocoa.m` - macOS Cocoa implementation
-- `lucidosd_linux.c` - Linux front end: picks the Wayland or X11 backend
-- `lucidosd_x11.c` - Linux X11 implementation
-- `lucidosd_wayland.c` - Linux Wayland implementation (wlr-layer-shell)
-- `protocols/` - Wayland protocol definitions
-- `lucidosd_win32.c` - Windows Win32 implementation
-- `lucidosd_internal.h` - Helpers shared between the implementations
-- `example.c` - Example application demonstrating the API
-- `tests/` - API tests (`test_api.c`) and a visual test driver (`osd_show.c`)
-- `scripts/` - Container builds/tests and screenshot scripts (see Testing)
-- `.github/workflows/` - CI for Linux, Windows and macOS
-- `Makefile` - Build configuration
-- `LICENSE` - Project license
-
-## Building from Source
+## Build
 
 ### Prerequisites
 
-**macOS:**
-- Xcode Command Line Tools
-- Clang compiler
+- **macOS**: Xcode Command Line Tools.
+- **Linux**: GCC or Clang, `pkg-config`, and the X11 development libraries.
+  On Debian or Ubuntu:
 
-**Linux:**
-- GCC or Clang
-- X11, Xext (Shape), Xrandr, Xft and fontconfig development libraries
-  (Debian/Ubuntu: `libx11-dev libxext-dev libxrandr-dev libxft-dev`)
-- Wayland: `libwayland-dev` and `wayland-protocols` (FreeType comes with
-  Xft). Build with `make WAYLAND=0` to leave Wayland support out.
-- pkg-config
+  ```bash
+  sudo apt install build-essential pkg-config libx11-dev libxext-dev \
+      libxrandr-dev libxft-dev libwayland-dev wayland-protocols
+  ```
 
-**Windows:**
-- MinGW-w64 (native via MSYS2, or as a cross-compiler)
+  To build without Wayland, use `make WAYLAND=0`. Then you do not need
+  `libwayland-dev` and `wayland-protocols`.
+- **Windows**: MinGW-w64, in MSYS2 or as a cross-compiler.
 
-### Compilation
+### Compile
 
 ```bash
-# Clone the repository
-git clone <repository-url>
-cd lucidosd
-
-# Build
-make
-
-# Run example
+make                                         # macOS or Linux
+make OS=Windows CC=x86_64-w64-mingw32-gcc    # Windows, cross-compiled
 ./example
 ```
 
-## Testing
+`make` builds the static library `liblucidosd.a` and the `example` program.
+
+### Link
+
+Include `lucidosd.h` and link `liblucidosd.a` with the platform libraries:
 
 ```bash
-make check                          # API tests on this machine (needs a display)
-scripts/container.sh linux test     # Linux build + tests in a container (Xvfb)
-scripts/container.sh wayland test   # ... against a headless Wayland compositor
-scripts/container.sh windows test   # Windows cross-build + tests under Wine
-scripts/test-all.sh                 # all of the above
+# macOS
+cc app.c liblucidosd.a -framework Cocoa -framework QuartzCore -framework CoreText
+
+# Linux (with WAYLAND=0, remove wayland-client and freetype2)
+cc app.c liblucidosd.a -pthread $(pkg-config --libs x11 xext xrandr xrender \
+    xft fontconfig wayland-client freetype2)
+
+# Windows
+x86_64-w64-mingw32-gcc app.c liblucidosd.a -static -pthread -lgdi32 -luser32
 ```
 
-The container scripts use podman (or docker) and write logs and screenshots
-to `build/<platform>/`. On the Windows and macOS CI runners,
-`scripts/visual_test.py` checks every position on a real desktop. Wine can't show per-pixel transparency, so the Windows
-container draws a black box behind the text; the Windows GitHub Actions
-workflow tests on a real Windows desktop instead.
-
-## API Documentation
-
-### Core Functions
-
-#### `lucidosd_init(uint32_t color, const char *font_name, double font_size)`
-
-Initializes the LucidOSD system with the specified appearance settings.
-
-**Parameters:**
-- `color`: Text color in RGBA format (e.g., `0xFF0000FF` for red with full alpha)
-- `font_name`: Font name (e.g., "Monaco", "Helvetica")
-- `font_size`: Font size in logical pixels (the same as points on macOS). It
-  is scaled for HiDPI screens: by the display scale on macOS and Windows, and
-  by the `Xft.dpi` setting on X11. If the font isn't installed, a monospace
-  font is used instead.
-
-**Returns:**
-- `0` on success
-- `-1` if already initialized
-- `-2` if invalid font name
-- `-3` if invalid font size
-- `-4` if failed to create window
-- `-5` (macOS only) if called off the main thread while the application isn't
-  running its event loop
-
-#### `lucidosd_text(const char *message, lucidosd_position_t pos, int duration_ms)`
-
-Displays text on screen at the specified position with automatic event processing.
-
-**Parameters:**
-- `message`: Text to display
-- `pos`: Screen position (see Position Constants below)
-- `duration_ms`: Display duration in milliseconds (0 = display until changed)
-
-**Returns:**
-- `0` on success
-- `-1` if not initialized
-- `-2` if invalid message
-- `-3` if failed to convert string
-
-**Note:** This function automatically processes events to make the window visible. No manual event processing is typically required.
-
-#### `lucidosd_process_events(double duration_seconds)`
-
-Processes UI events to keep the OSD window visible and responsive.
-
-**Parameters:**
-- `duration_seconds`: How long to process events (0 = return immediately)
-
-**Returns:**
-- `0` on success
-- `-1` if not initialized
-
-**Note:** This function must be called regularly to keep the OSD visible.
-
-#### `lucidosd_cleanup(void)`
-
-Cleans up resources and closes the OSD window.
-
-**Returns:**
-- `0` on success
-- `-1` if not initialized
-- `-5` (macOS only) if called off the main thread while the application isn't
-  running its event loop
-
-### Important Notes
-
-- **Automatic Event Processing**: `lucidosd_text()` automatically processes events to ensure the window is visible. Manual calls to `lucidosd_process_events()` are typically not needed.
-- **Placement**: Positions are relative to the primary monitor's work area,
-  which leaves out the menu bar, Dock, taskbar and desktop panels.
-- **Thread Safety**: All functions may be called from any thread. On macOS,
-  `lucidosd_init()` and `lucidosd_cleanup()` must run on the main thread: from
-  another thread they only work while the application runs its event loop
-  (`[NSApp run]`) and return `-5` otherwise. `lucidosd_text()` called from
-  another thread on macOS queues the update for the main thread and returns
-  immediately.
-- **Resource Management**: Always call `lucidosd_cleanup()` before your application exits to properly release resources.
-- **Simplified Usage**: Just call `lucidosd_text()` and use `sleep()` or other timing mechanisms to control display duration.
-
-### Position Constants
+## Usage
 
 ```c
-typedef enum {
-    OSD_TOP_LEFT,
-    OSD_TOP_CENTER,
-    OSD_TOP_RIGHT,
-    OSD_MIDDLE_LEFT,
-    OSD_MIDDLE_CENTER,
-    OSD_MIDDLE_RIGHT,
-    OSD_BOTTOM_LEFT,
-    OSD_BOTTOM_CENTER,
-    OSD_BOTTOM_RIGHT
-} lucidosd_position_t;
-```
+#include <stdio.h>
+#include <unistd.h>
 
-### Color Format
+#include "lucidosd.h"
 
-Colors are specified as 32-bit RGBA values:
-- `0xFF0000FF` - Red with full alpha
-- `0x00FF00FF` - Green with full alpha
-- `0x0000FFFF` - Blue with full alpha
-- `0xFFFFFF80` - White with 50% alpha
+int main(void)
+{
+    // Red text with full opacity, 56 pixels high
+    int ret = lucidosd_init(0xFF0000FF, "Monaco", 56.0);
+    if (ret != 0) {
+        fprintf(stderr, "lucidosd_init failed: %d\n", ret);
+        return 1;
+    }
 
-### Error Handling
+    lucidosd_text("Volume 75%", OSD_TOP_CENTER, 0);
+    sleep(3);
 
-All functions return integer error codes. Always check return values for proper error handling:
+    lucidosd_text("Volume 80%", OSD_TOP_CENTER, 0);
+    sleep(3);
 
-```c
-int result = lucidosd_text("Hello", OSD_TOP_CENTER, 0);
-if (result != 0) {
-    printf("Error displaying text: %d\n", result);
-    // Handle error appropriately
+    lucidosd_cleanup();
+    return 0;
 }
 ```
 
-## Comparison with XOSD
+The text shows immediately. It stays on the screen until the next
+`lucidosd_text()` call or `lucidosd_cleanup()`. You do not need an event
+loop.
 
-LucidOSD improves upon XOSD with:
+## API
 
-- Native support for modern operating systems
-- Better Unicode and font handling
-- Cleaner, more maintainable codebase
-- Enhanced customization options
-- Improved performance and memory usage
+### `int lucidosd_init(uint32_t color, const char *font_name, double font_size)`
 
-## Contributing
+Creates the OSD. Call it one time before the other functions.
 
-Contributions are welcome! Please feel free to submit pull requests, report bugs, or suggest features.
+- `color`: text colour as `0xRRGGBBAA`. For example, `0xFF0000FF` is red with
+  full opacity and `0xFFFFFF80` is white with 50% opacity.
+- `font_name`: font family, for example `"Monaco"` or `"DejaVu Sans"`. If the
+  font is not installed, LucidOSD uses a monospace font.
+- `font_size`: font size in logical pixels (points on macOS). LucidOSD scales
+  it for HiDPI screens. It uses the display scale on macOS, Windows and
+  Wayland, and the `Xft.dpi` setting on X11.
+
+### `int lucidosd_text(const char *message, lucidosd_position_t pos, int duration_ms)`
+
+Shows `message` at `pos`. The message replaces the text that shows now. Use
+`\n` to show more than one line.
+
+- `message`: UTF-8 text.
+- `pos`: one of the nine positions below.
+- `duration_ms`: not implemented. LucidOSD ignores this value.
+
+### `int lucidosd_cleanup(void)`
+
+Removes the OSD and releases its resources. After this call, you can call
+`lucidosd_init()` again.
+
+### `int lucidosd_bar(double value, lucidosd_position_t pos, int duration_ms)`
+
+Not implemented. `lucidosd.h` declares this function, but no backend
+contains it. If you call it, your program does not link.
+
+### Positions
+
+```c
+OSD_TOP_LEFT     OSD_TOP_CENTER     OSD_TOP_RIGHT
+OSD_MIDDLE_LEFT  OSD_MIDDLE_CENTER  OSD_MIDDLE_RIGHT
+OSD_BOTTOM_LEFT  OSD_BOTTOM_CENTER  OSD_BOTTOM_RIGHT
+```
+
+LucidOSD puts the text in the work area of the primary monitor. The work area
+does not include the menu bar, the Dock, the taskbar and the desktop panels.
+The text is 50 logical pixels from the edges of the work area. On Wayland,
+the compositor selects the monitor.
+
+### Return values
+
+All functions return `0` on success, or a negative error code:
+
+| Code | `lucidosd_init` | `lucidosd_text` | `lucidosd_cleanup` |
+|---|---|---|---|
+| `-1` | Already initialized | Not initialized | Not initialized |
+| `-2` | `font_name` is `NULL` | `message` is `NULL` | |
+| `-3` | `font_size` is not more than 0 | `message` is not valid UTF-8 | |
+| `-4` | Cannot open the display or create the window | Windows and Wayland only: cannot draw the text | |
+| `-5` | macOS only: see [Threads](#threads) | | macOS only: see [Threads](#threads) |
+
+### Threads
+
+You can call all functions from all threads. LucidOSD makes the calls occur
+one at a time.
+
+macOS has these limits, because AppKit operates only on the main thread:
+
+- `lucidosd_init()` and `lucidosd_cleanup()` must run on the main thread. If
+  you call them on a different thread, the application must run its event
+  loop (`[NSApp run]`). If it does not, the functions return `-5`.
+- If you call `lucidosd_text()` on a different thread, LucidOSD sends the
+  change to the main thread and returns immediately.
+
+## Test
+
+```bash
+make check                          # API tests on this machine (needs a display)
+scripts/container.sh linux test     # Linux (X11) in a container, with Xvfb
+scripts/container.sh wayland test   # Linux (Wayland) in a container, with headless sway
+scripts/container.sh windows test   # Windows cross-build in a container, with Wine
+scripts/test-all.sh                 # All of the above
+```
+
+The container scripts use podman or docker. They write logs and screenshots
+to `build/<platform>/`.
+
+The GitHub Actions workflows run the tests on Linux, Windows and macOS. On the
+Windows and macOS runners, `scripts/visual_test.py` also examines the
+screen. It makes sure that the text shows in all nine positions, without a
+background box.
+
+Wine cannot show per-pixel transparency. Thus, in the Windows container, a
+black box shows behind the text. On real Windows, the box does not show.
+
+## Not implemented
+
+These XOSD functions are not in LucidOSD yet:
+
+- Percentage and slider bars (`lucidosd_bar()`).
+- A display timeout (`duration_ms`).
+- Hide, show and "is on screen" functions.
+- Shadow and outline.
+- Changes to the offsets, colour or font after `lucidosd_init()`.
+- More than one OSD at the same time.
+- A command-line tool, as `osd_cat`.
+
+## Files
+
+| Path | Contents |
+|---|---|
+| `lucidosd.h` | Public API |
+| `lucidosd_cocoa.m` | macOS backend |
+| `lucidosd_win32.c` | Windows backend |
+| `lucidosd_linux.c` | Linux: selects the Wayland or the X11 backend |
+| `lucidosd_x11.c` | Linux X11 backend |
+| `lucidosd_wayland.c` | Linux Wayland backend |
+| `lucidosd_internal.h` | Code that all the backends use |
+| `protocols/` | Wayland protocol definitions |
+| `example.c` | Example program |
+| `tests/` | API tests (`test_api.c`) and the visual test program (`osd_show.c`) |
+| `scripts/` | Container tests |
+| `.github/workflows/` | CI for Linux, Windows and macOS |
 
 ## License
 
-See `LICENSE` file for details.
-
-## Acknowledgments
-
-- Thanks to the XOSD project for inspiration
-- Built with modern cross-platform development practices
-
----
-
-*LucidOSD - Clear, beautiful on-screen displays for the modern era*
+Zero-Clause BSD. See `LICENSE`.
