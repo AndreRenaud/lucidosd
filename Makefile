@@ -16,7 +16,7 @@ endif
 ifeq ($(OS),Linux)
 PLATFORM_SRC=lucidosd_x11.c
 PKG_CONFIG?=pkg-config
-X11_PKGS=x11 xext xft fontconfig
+X11_PKGS=x11 xext xrandr xft fontconfig
 CFLAGS+=-pthread $(shell $(PKG_CONFIG) --cflags $(X11_PKGS))
 LFLAGS=-pthread $(shell $(PKG_CONFIG) --libs $(X11_PKGS))
 endif

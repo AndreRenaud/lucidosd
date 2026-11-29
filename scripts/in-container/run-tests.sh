@@ -114,6 +114,53 @@ if ((${#shots[@]} != 9)); then
     FAILED=1
 fi
 
+# Shows text at one position and saves a screenshot of it
+capture_single() {
+    local position=$1 file=$2 line
+    coproc ONE {
+        "${RUN[@]}" "./tests/osd_show$EXE" LucidOSD FF0000FF Monaco 48 \
+            "$position" 2>&1
+    }
+    while IFS= read -r line <&"${ONE[0]}"; do
+        [[ ${line%$'\r'} == SHOWN* ]] && break
+    done
+    sleep 0.5
+    screenshot "$file"
+    echo >&"${ONE[1]}"
+    wait "$ONE_PID" 2>/dev/null || true
+}
+
+if [[ $PLATFORM == linux ]]; then
+    log "Screen geometry test (two monitors, top panel)"
+    # Two side-by-side monitors with the right one primary (the '*'), and a
+    # 40px panel along the top advertised by the "window manager"
+    half=$((SCREEN_W / 2))
+    xrandr --setmonitor LEFT "$half/170x$SCREEN_H/190+0+0" none
+    xrandr --setmonitor '*RIGHT' "$half/170x$SCREEN_H/190+$half+0" none
+    xprop -root -f _NET_WORKAREA 32c \
+        -set _NET_WORKAREA "0, 40, $SCREEN_W, $((SCREEN_H - 40))"
+
+    shot="$OUT/screenshots/geometry-TOP_LEFT.png"
+    capture_single TOP_LEFT "$shot"
+    # Bounding box of the text, as WxH+X+Y
+    bbox=$(convert "$shot" -fuzz 25% -fill black +opaque '#FF0000' \
+        -format '%@' info:)
+    bx=${bbox#*+}
+    by=${bx#*+}
+    bx=${bx%+*}
+    if ((bx >= half + 50 && bx < half + half / 2 && by >= 90)); then
+        echo "ok - TOP_LEFT on primary monitor, below panel (text at $bbox)"
+    else
+        echo "not ok - TOP_LEFT on primary monitor, below panel" \
+            "(text at $bbox)"
+        FAILED=1
+    fi
+
+    xrandr --delmonitor LEFT
+    xrandr --delmonitor RIGHT
+    xprop -root -remove _NET_WORKAREA
+fi
+
 kill "$XVFB_PID" 2>/dev/null || true
 
 if ((FAILED)); then

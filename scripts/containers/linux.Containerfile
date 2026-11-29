@@ -9,9 +9,9 @@ FROM docker.io/library/debian:bookworm-slim AS test
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential pkg-config \
-        libx11-dev libxext-dev libxft-dev \
+        libx11-dev libxext-dev libxrandr-dev libxft-dev \
         fonts-dejavu-core \
-        xvfb x11-apps x11-utils imagemagick && \
+        xvfb x11-apps x11-utils x11-xserver-utils imagemagick && \
     rm -rf /var/lib/apt/lists/*
 
 FROM test AS desktop

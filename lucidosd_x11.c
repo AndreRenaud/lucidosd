@@ -22,6 +22,7 @@
 #include <X11/Xft/Xft.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/extensions/Xrandr.h>
 #include <X11/extensions/shape.h>
 
 #include "lucidosd_internal.h"
@@ -36,6 +37,101 @@ struct lucidosd_x11 {
 
 static struct lucidosd_x11 *g_osd = NULL;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+
+struct rect {
+    int x, y, w, h;
+};
+
+// Intersects a with b, returning 0 if they don't overlap
+static int intersect(struct rect *a, const struct rect *b)
+{
+    int x1 = a->x > b->x ? a->x : b->x;
+    int y1 = a->y > b->y ? a->y : b->y;
+    int x2 = a->x + a->w < b->x + b->w ? a->x + a->w : b->x + b->w;
+    int y2 = a->y + a->h < b->y + b->h ? a->y + a->h : b->y + b->h;
+    if (x2 <= x1 || y2 <= y1) {
+        return 0;
+    }
+    a->x = x1;
+    a->y = y1;
+    a->w = x2 - x1;
+    a->h = y2 - y1;
+    return 1;
+}
+
+// Finds the area to place the OSD in: the primary monitor (RandR 1.5),
+// minus panels and docks as reported by the window manager's
+// _NET_WORKAREA. Falls back to the whole screen.
+static struct rect get_work_area(Display *dpy, int screen)
+{
+    Window root = RootWindow(dpy, screen);
+    struct rect area = {0, 0, DisplayWidth(dpy, screen),
+                        DisplayHeight(dpy, screen)};
+
+    int event_base, error_base, major = 0, minor = 0;
+    if (XRRQueryExtension(dpy, &event_base, &error_base) &&
+        XRRQueryVersion(dpy, &major, &minor) &&
+        (major > 1 || (major == 1 && minor >= 5))) {
+        int count = 0;
+        XRRMonitorInfo *monitors = XRRGetMonitors(dpy, root, True, &count);
+        if (monitors && count > 0) {
+            int chosen = 0;
+            for (int i = 0; i < count; i++) {
+                if (monitors[i].primary) {
+                    chosen = i;
+                    break;
+                }
+            }
+            area.x = monitors[chosen].x;
+            area.y = monitors[chosen].y;
+            area.w = monitors[chosen].width;
+            area.h = monitors[chosen].height;
+        }
+        if (monitors) {
+            XRRFreeMonitors(monitors);
+        }
+    }
+
+    // _NET_WORKAREA holds x, y, width, height for each desktop
+    Atom type;
+    int format;
+    unsigned long count, remaining;
+    unsigned char *data = NULL;
+    long desktop = 0;
+    if (XGetWindowProperty(dpy, root,
+                           XInternAtom(dpy, "_NET_CURRENT_DESKTOP", False), 0,
+                           1, False, XA_CARDINAL, &type, &format, &count,
+                           &remaining, &data) == Success &&
+        data && count == 1 && format == 32) {
+        desktop = ((long *)data)[0];
+    }
+    if (data) {
+        XFree(data);
+        data = NULL;
+    }
+    if (XGetWindowProperty(dpy, root,
+                           XInternAtom(dpy, "_NET_WORKAREA", False), 0, 1024,
+                           False, XA_CARDINAL, &type, &format, &count,
+                           &remaining, &data) == Success &&
+        data && format == 32 && count >= 4) {
+        long *values = (long *)data;
+        if (desktop < 0 || (unsigned long)(desktop + 1) * 4 > count) {
+            desktop = 0;
+        }
+        struct rect work = {(int)values[desktop * 4],
+                            (int)values[desktop * 4 + 1],
+                            (int)values[desktop * 4 + 2],
+                            (int)values[desktop * 4 + 3]};
+        struct rect clipped = area;
+        if (intersect(&clipped, &work)) {
+            area = clipped;
+        }
+    }
+    if (data) {
+        XFree(data);
+    }
+    return area;
+}
 
 static void set_atom_property(Display *dpy, Window win, const char *name,
                               const char *value)
@@ -254,11 +350,11 @@ static int text_locked(const char *message, lucidosd_position_t pos)
     XShapeCombineMask(dpy, g_osd->win, ShapeBounding, 0, 0, mask, ShapeSet);
     XFreePixmap(dpy, mask);
 
-    // Position the window within the screen
-    // TODO: honour _NET_WORKAREA and multiple monitors
+    // Position the window within the primary monitor's work area
+    struct rect area = get_work_area(dpy, g_osd->screen);
     int x, y;
-    lucidosd_place(pos, 0, 0, DisplayWidth(dpy, g_osd->screen),
-                   DisplayHeight(dpy, g_osd->screen), win_w, win_h, &x, &y);
+    lucidosd_place(pos, area.x, area.y, area.w, area.h, win_w, win_h, &x,
+                   &y);
     XMoveResizeWindow(dpy, g_osd->win, x, y, win_w, win_h);
 
     if (!g_osd->mapped) {

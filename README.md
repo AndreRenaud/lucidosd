@@ -142,8 +142,8 @@ int main() {
 
 **Linux:**
 - GCC or Clang
-- X11, Xext (Shape), Xft and fontconfig development libraries
-  (Debian/Ubuntu: `libx11-dev libxext-dev libxft-dev`)
+- X11, Xext (Shape), Xrandr, Xft and fontconfig development libraries
+  (Debian/Ubuntu: `libx11-dev libxext-dev libxrandr-dev libxft-dev`)
 - pkg-config
 
 **Windows:**
@@ -242,6 +242,8 @@ Cleans up resources and closes the OSD window.
 ### Important Notes
 
 - **Automatic Event Processing**: `lucidosd_text()` automatically processes events to ensure the window is visible. Manual calls to `lucidosd_process_events()` are typically not needed.
+- **Placement**: Positions are relative to the primary monitor's work area,
+  which leaves out the menu bar, Dock, taskbar and desktop panels.
 - **Thread Safety**: All functions may be called from any thread. On macOS,
   `lucidosd_init()` and `lucidosd_cleanup()` must run on the main thread: from
   another thread they only work while the application runs its event loop
