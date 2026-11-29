@@ -33,7 +33,19 @@ struct lucidosd_x11 {
     Window win;
     XftFont *font;
     int mapped;
+    double scale;  // HiDPI scale factor (Xft.dpi / 96)
+    int padding;   // LUCIDOSD_PADDING, scaled
+    int margin;    // LUCIDOSD_MARGIN, scaled
 };
+
+// HiDPI scale factor: the standard Xft.dpi resource relative to 96 DPI,
+// which desktops set when scaling is enabled
+static double get_scale(Display *dpy)
+{
+    const char *dpi = XGetDefault(dpy, "Xft", "dpi");
+    double value = dpi ? atof(dpi) : 0;
+    return value > 0 ? value / 96.0 : 1.0;
+}
 
 static struct lucidosd_x11 *g_osd = NULL;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -216,7 +228,12 @@ static int init_locked(uint32_t color, const char *font_name,
         return -4; // Shape extension is required
     }
 
-    osd->font = open_font(osd->dpy, osd->screen, font_name, font_size);
+    // font_size is in logical pixels; scale it for HiDPI screens
+    osd->scale = get_scale(osd->dpy);
+    osd->padding = (int)(LUCIDOSD_PADDING * osd->scale + 0.5);
+    osd->margin = (int)(LUCIDOSD_MARGIN * osd->scale + 0.5);
+    osd->font = open_font(osd->dpy, osd->screen, font_name,
+                          font_size * osd->scale);
     if (!osd->font) {
         free_osd(osd);
         return -4;
@@ -313,8 +330,9 @@ static int text_locked(const char *message, lucidosd_position_t pos)
         line = nl + 1;
     }
 
-    int win_w = text_w + LUCIDOSD_PADDING * 2;
-    int win_h = lines * line_height + LUCIDOSD_PADDING * 2;
+    int pad = g_osd->padding;
+    int win_w = text_w + pad * 2;
+    int win_h = lines * line_height + pad * 2;
 
     // Render the text into a 1-bit mask and use it as the window shape
     Pixmap mask = XCreatePixmap(dpy, g_osd->win, win_w, win_h, 1);
@@ -331,12 +349,12 @@ static int text_locked(const char *message, lucidosd_position_t pos)
         on.color.red = on.color.green = on.color.blue = 0xFFFF;
         on.color.alpha = 0xFFFF;
 
-        int y = LUCIDOSD_PADDING + font->ascent;
+        int y = pad + font->ascent;
         line = message;
         for (;;) {
             const char *nl = strchr(line, '\n');
             int len = nl ? (int)(nl - line) : (int)strlen(line);
-            XftDrawStringUtf8(draw, &on, font, LUCIDOSD_PADDING, y,
+            XftDrawStringUtf8(draw, &on, font, pad, y,
                               (const FcChar8 *)line, len);
             if (!nl) {
                 break;
@@ -353,8 +371,8 @@ static int text_locked(const char *message, lucidosd_position_t pos)
     // Position the window within the primary monitor's work area
     struct rect area = get_work_area(dpy, g_osd->screen);
     int x, y;
-    lucidosd_place(pos, area.x, area.y, area.w, area.h, win_w, win_h, &x,
-                   &y);
+    lucidosd_place(pos, area.x, area.y, area.w, area.h, win_w, win_h,
+                   g_osd->margin, &x, &y);
     XMoveResizeWindow(dpy, g_osd->win, x, y, win_w, win_h);
 
     if (!g_osd->mapped) {

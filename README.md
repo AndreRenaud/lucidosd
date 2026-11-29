@@ -188,7 +188,10 @@ Initializes the LucidOSD system with the specified appearance settings.
 **Parameters:**
 - `color`: Text color in RGBA format (e.g., `0xFF0000FF` for red with full alpha)
 - `font_name`: Font name (e.g., "Monaco", "Helvetica")
-- `font_size`: Font size in points
+- `font_size`: Font size in logical pixels (the same as points on macOS). It
+  is scaled for HiDPI screens: by the display scale on macOS and Windows, and
+  by the `Xft.dpi` setting on X11. If the font isn't installed, a monospace
+  font is used instead.
 
 **Returns:**
 - `0` on success

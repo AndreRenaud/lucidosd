@@ -36,8 +36,108 @@ struct lucidosd_win32 {
 
     BYTE red, green, blue, alpha;
     wchar_t font_name[LF_FACESIZE];
-    int font_px;
+    double font_size; // Logical pixels (at 96 DPI)
+    UINT font_dpi;    // DPI the current font was created for
 };
+
+// Fallback when the requested font isn't installed (present since Vista)
+static const wchar_t k_fallback_font[] = L"Consolas";
+
+static int CALLBACK font_exists_proc(const LOGFONTW *lf,
+                                     const TEXTMETRICW *tm, DWORD type,
+                                     LPARAM found)
+{
+    (void)lf;
+    (void)tm;
+    (void)type;
+    *(int *)found = 1;
+    return 0; // Stop enumerating
+}
+
+static int font_exists(const wchar_t *name)
+{
+    if (!name[0]) {
+        return 0;
+    }
+    LOGFONTW lf;
+    memset(&lf, 0, sizeof(lf));
+    lf.lfCharSet = DEFAULT_CHARSET;
+    wcsncpy(lf.lfFaceName, name, LF_FACESIZE - 1);
+    int found = 0;
+    HDC dc = GetDC(NULL);
+    EnumFontFamiliesExW(dc, &lf, font_exists_proc, (LPARAM)&found, 0);
+    ReleaseDC(NULL, dc);
+    return found;
+}
+
+// Makes the calling (OSD) thread per-monitor DPI aware, so it works in
+// physical pixels and text stays sharp on HiDPI screens. Only this thread is
+// affected, not the host application. Needs Windows 10 1607 or later; older
+// systems keep the default (bitmap-scaled) behaviour.
+static void make_thread_dpi_aware(void)
+{
+    typedef HANDLE(WINAPI * set_context_fn)(HANDLE);
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    set_context_fn set_context =
+        user32 ? (set_context_fn)(void (*)(void))GetProcAddress(
+                     user32, "SetThreadDpiAwarenessContext")
+               : NULL;
+    if (set_context) {
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        set_context((HANDLE)(INT_PTR)-4);
+    }
+}
+
+// DPI of the primary monitor, where the OSD is shown
+static UINT primary_dpi(void)
+{
+    typedef HRESULT(WINAPI * get_dpi_fn)(HMONITOR, int, UINT *, UINT *);
+    static get_dpi_fn get_dpi = NULL;
+    static int looked_up = 0;
+    if (!looked_up) {
+        HMODULE shcore = LoadLibraryW(L"shcore.dll");
+        if (shcore) {
+            get_dpi = (get_dpi_fn)(void (*)(void))GetProcAddress(
+                shcore, "GetDpiForMonitor");
+        }
+        looked_up = 1;
+    }
+
+    UINT dpi_x = 0, dpi_y = 0;
+    POINT origin = {0, 0};
+    HMONITOR monitor = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+    if (get_dpi && SUCCEEDED(get_dpi(monitor, 0 /* MDT_EFFECTIVE_DPI */,
+                                     &dpi_x, &dpi_y)) &&
+        dpi_y) {
+        return dpi_y;
+    }
+    HDC dc = GetDC(NULL);
+    int dpi = GetDeviceCaps(dc, LOGPIXELSY);
+    ReleaseDC(NULL, dc);
+    return dpi > 0 ? (UINT)dpi : 96;
+}
+
+// (Re)creates the font if the DPI has changed. Runs on the OSD thread.
+static int update_font(struct lucidosd_win32 *osd, UINT dpi)
+{
+    if (osd->font && osd->font_dpi == dpi) {
+        return 1;
+    }
+    int px = (int)(osd->font_size * dpi / 96.0 + 0.5);
+    HFONT font = CreateFontW(-(px > 0 ? px : 1), 0, 0, 0, FW_NORMAL, FALSE,
+                             FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                             FIXED_PITCH | FF_MODERN, osd->font_name);
+    if (!font) {
+        return 0;
+    }
+    if (osd->font) {
+        DeleteObject(osd->font);
+    }
+    osd->font = font;
+    osd->font_dpi = dpi;
+    return 1;
+}
 
 struct text_request {
     const wchar_t *text;
@@ -73,6 +173,14 @@ static int render_text(struct lucidosd_win32 *osd, const wchar_t *text,
     const UINT dt_flags = DT_LEFT | DT_TOP | DT_NOPREFIX | DT_EXPANDTABS;
     int ret = -4;
 
+    // Work in physical pixels, scaled for the primary monitor's DPI
+    UINT dpi = primary_dpi();
+    if (!update_font(osd, dpi)) {
+        return -4;
+    }
+    int pad = MulDiv(LUCIDOSD_PADDING, (int)dpi, 96);
+    int margin = MulDiv(LUCIDOSD_MARGIN, (int)dpi, 96);
+
     HDC screen_dc = GetDC(NULL);
     HDC mem_dc = CreateCompatibleDC(screen_dc);
     HGDIOBJ old_font = SelectObject(mem_dc, osd->font);
@@ -87,8 +195,8 @@ static int render_text(struct lucidosd_win32 *osd, const wchar_t *text,
         text_rect.bottom = tm.tmHeight;
     }
 
-    int win_w = text_rect.right + LUCIDOSD_PADDING * 2;
-    int win_h = text_rect.bottom + LUCIDOSD_PADDING * 2;
+    int win_w = text_rect.right + pad * 2;
+    int win_h = text_rect.bottom + pad * 2;
 
     BITMAPINFO bmi;
     memset(&bmi, 0, sizeof(bmi));
@@ -111,9 +219,8 @@ static int render_text(struct lucidosd_win32 *osd, const wchar_t *text,
     memset(bits, 0, (size_t)win_w * win_h * 4);
     SetBkMode(mem_dc, TRANSPARENT);
     SetTextColor(mem_dc, RGB(255, 255, 255));
-    RECT draw_rect = {LUCIDOSD_PADDING, LUCIDOSD_PADDING,
-                      LUCIDOSD_PADDING + text_rect.right,
-                      LUCIDOSD_PADDING + text_rect.bottom};
+    RECT draw_rect = {pad, pad, pad + text_rect.right,
+                      pad + text_rect.bottom};
     DrawTextW(mem_dc, text, -1, &draw_rect, dt_flags);
     GdiFlush();
 
@@ -130,7 +237,6 @@ static int render_text(struct lucidosd_win32 *osd, const wchar_t *text,
     }
 
     // Place the window within the primary monitor's work area
-    // TODO: multiple monitors
     RECT work;
     if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
         work.left = work.top = 0;
@@ -139,7 +245,7 @@ static int render_text(struct lucidosd_win32 *osd, const wchar_t *text,
     }
     int x, y;
     lucidosd_place(pos, work.left, work.top, work.right - work.left,
-                   work.bottom - work.top, win_w, win_h, &x, &y);
+                   work.bottom - work.top, win_w, win_h, margin, &x, &y);
 
     POINT dst = {x, y};
     POINT src = {0, 0};
@@ -192,6 +298,8 @@ static DWORD WINAPI osd_thread(LPVOID param)
     struct lucidosd_win32 *osd = param;
     HINSTANCE inst = GetModuleHandleW(NULL);
 
+    make_thread_dpi_aware();
+
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));
     wc.cbSize = sizeof(wc);
@@ -210,13 +318,13 @@ static DWORD WINAPI osd_thread(LPVOID param)
     if (osd->hwnd) {
         SetWindowLongPtrW(osd->hwnd, GWLP_USERDATA, (LONG_PTR)osd);
 
-        // A fixed-pitch request makes GDI substitute a monospace font when
-        // the named face is not installed (matching the Cocoa backend).
-        osd->font = CreateFontW(-osd->font_px, 0, 0, 0, FW_NORMAL, FALSE,
-                                FALSE, FALSE, DEFAULT_CHARSET,
-                                OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                ANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN,
-                                osd->font_name);
+        // Fall back to a monospace font when the requested one isn't
+        // installed (matching the other backends). The fixed-pitch request
+        // in update_font covers systems without Consolas.
+        if (!font_exists(osd->font_name)) {
+            wcsncpy(osd->font_name, k_fallback_font, LF_FACESIZE - 1);
+        }
+        update_font(osd, primary_dpi());
     }
     osd->init_ok = osd->hwnd && osd->font;
     if (!osd->init_ok && osd->hwnd) {
@@ -274,10 +382,7 @@ static int init_locked(uint32_t color, const char *font_name,
     osd->green = (color >> 16) & 0xFF;
     osd->blue = (color >> 8) & 0xFF;
     osd->alpha = color & 0xFF;
-    osd->font_px = (int)(font_size + 0.5);
-    if (osd->font_px < 1) {
-        osd->font_px = 1;
-    }
+    osd->font_size = font_size;
     if (!MultiByteToWideChar(CP_UTF8, 0, font_name, -1, osd->font_name,
                              LF_FACESIZE)) {
         osd->font_name[0] = L'\0'; // Too long/invalid: use the fallback

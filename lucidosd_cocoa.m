@@ -204,7 +204,7 @@ static CGPathRef create_glyph_path(CTFrameRef frame, CGPoint frame_origin)
     NSRect area = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1024, 768);
     int x, y_down;
     lucidosd_place(pos, 0, 0, (int)area.size.width, (int)area.size.height,
-                   (int)win_w, (int)win_h, &x, &y_down);
+                   (int)win_w, (int)win_h, LUCIDOSD_MARGIN, &x, &y_down);
     NSRect win_rect =
         NSMakeRect(area.origin.x + x,
                    area.origin.y + area.size.height - y_down - win_h, win_w,

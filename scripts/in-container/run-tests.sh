@@ -161,6 +161,42 @@ if [[ $PLATFORM == linux ]]; then
     xprop -root -remove _NET_WORKAREA
 fi
 
+# Height in pixels of the text (pure red) in a screenshot
+text_height() {
+    local bbox
+    bbox=$(convert "$1" -fuzz 25% -fill black +opaque '#FF0000' \
+        -format '%@' info:)
+    bbox=${bbox%%+*}
+    echo "${bbox#*x}"
+}
+
+log "HiDPI test (192 DPI)"
+case $PLATFORM in
+linux) echo 'Xft.dpi: 192' | xrdb -merge ;;
+windows)
+    wine reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD \
+        /d 192 /f >/dev/null 2>&1
+    ;;
+esac
+shot="$OUT/screenshots/hidpi-TOP_LEFT.png"
+capture_single TOP_LEFT "$shot"
+base=$(text_height "$OUT/screenshots/0-TOP_LEFT.png")
+scaled=$(text_height "$shot")
+# Text must be about twice as tall as at 96 DPI
+if ((base > 0 && scaled * 10 >= base * 17 && scaled * 10 <= base * 23)); then
+    echo "ok - text scales with DPI ($base px -> $scaled px)"
+else
+    echo "not ok - text scales with DPI ($base px -> $scaled px)"
+    FAILED=1
+fi
+case $PLATFORM in
+linux) xrdb -remove ;;
+windows)
+    wine reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD \
+        /d 96 /f >/dev/null 2>&1
+    ;;
+esac
+
 kill "$XVFB_PID" 2>/dev/null || true
 
 if ((FAILED)); then

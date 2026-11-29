@@ -76,11 +76,11 @@ static void test_reinit(void)
 
 static void *thread_spam(void *arg)
 {
-    long id = (long)arg;
-    long failures = 0;
+    intptr_t id = (intptr_t)arg;
+    intptr_t failures = 0;
     for (int i = 0; i < CALLS_PER_THREAD; i++) {
         char text[32];
-        snprintf(text, sizeof(text), "Thread %ld: %d", id, i);
+        snprintf(text, sizeof(text), "Thread %d: %d", (int)id, i);
         if (lucidosd_text(text, (lucidosd_position_t)(i % 9), 0) != 0) {
             failures++;
         }
@@ -96,7 +96,7 @@ static void test_threads(void)
 
     pthread_t threads[THREAD_COUNT];
     int started = 0;
-    for (long i = 0; i < THREAD_COUNT; i++) {
+    for (intptr_t i = 0; i < THREAD_COUNT; i++) {
         if (pthread_create(&threads[i], NULL, thread_spam, (void *)i) == 0) {
             started++;
         }
@@ -112,7 +112,7 @@ static void test_threads(void)
     for (int i = 0; i < started; i++) {
         void *result;
         pthread_join(threads[i], &result);
-        failures += (int)(long)result;
+        failures += (int)(intptr_t)result;
     }
     CHECK_EQ(failures, 0);
     CHECK_EQ(lucidosd_cleanup(), 0);
