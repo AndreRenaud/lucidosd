@@ -47,27 +47,41 @@ set `LUCIDOSD_BACKEND=x11` or `LUCIDOSD_BACKEND=wayland`.
   `make WAYLAND=0` builds without Wayland and its two packages.
 - **Windows**: MinGW-w64, in MSYS2 or as a cross-compiler.
 
-### Compile and link
+### Compile and install
 
 ```bash
 make                                         # macOS or Linux
 make OS=Windows CC=x86_64-w64-mingw32-gcc    # Windows, cross-compiled
 make check                                   # API tests (needs a display)
+sudo make install                            # Into /usr/local
 ```
 
-`make` builds `liblucidosd.a` and the `example` program. Link the library
-with the platform libraries:
+`make` builds the static library `liblucidosd.a` and the `example` program.
+`make install` installs the library, `lucidosd.h` and the pkg-config file
+`lucidosd.pc`. To install into a different directory, set `PREFIX` (and
+`DESTDIR` for packages). `make uninstall` removes the files.
+
+### Link
+
+After `make install`, use pkg-config:
+
+```bash
+cc app.c $(pkg-config --cflags --libs lucidosd)
+```
+
+Without pkg-config, or without `make install`, link the library and the
+platform libraries:
 
 ```bash
 # macOS
-cc app.c liblucidosd.a -framework Cocoa -framework QuartzCore -framework CoreText
+cc app.c -I. -L. -llucidosd -framework Cocoa -framework QuartzCore -framework CoreText
 
 # Linux (with WAYLAND=0, remove wayland-client and freetype2)
-cc app.c liblucidosd.a -pthread $(pkg-config --libs x11 xext xrandr xrender \
-    xft fontconfig wayland-client freetype2)
+cc app.c -I. -L. -llucidosd -pthread $(pkg-config --libs x11 xext xrandr \
+    xrender xft fontconfig wayland-client freetype2)
 
 # Windows
-x86_64-w64-mingw32-gcc app.c liblucidosd.a -static -pthread -lgdi32 -luser32
+x86_64-w64-mingw32-gcc app.c -I. -L. -llucidosd -lgdi32 -luser32
 ```
 
 ## Usage
