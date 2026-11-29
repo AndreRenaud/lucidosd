@@ -61,12 +61,8 @@ static double get_scale(Display *dpy)
     return value > 0 ? value / 96.0 : 1.0;
 }
 
-struct rect {
-    int x, y, w, h;
-};
-
 // Intersects a with b, returning 0 if they don't overlap
-static int intersect(struct rect *a, const struct rect *b)
+static int intersect(struct lucidosd_rect *a, const struct lucidosd_rect *b)
 {
     int x1 = a->x > b->x ? a->x : b->x;
     int y1 = a->y > b->y ? a->y : b->y;
@@ -82,38 +78,67 @@ static int intersect(struct rect *a, const struct rect *b)
     return 1;
 }
 
-// Finds the area to place the OSD in: the primary monitor (RandR 1.5),
-// minus panels and docks as reported by the window manager's
-// _NET_WORKAREA. Falls back to the whole screen.
-static struct rect get_work_area(Display *dpy, int screen)
+#define MAX_MONITORS 32
+
+// Gets the bounds of the monitors (RandR 1.5) and the array index of the
+// primary one. Without RandR 1.5 the whole screen is one monitor. Returns
+// the number of monitors.
+static int get_monitors(Display *dpy, int screen,
+                        struct lucidosd_rect monitors[MAX_MONITORS],
+                        int *primary)
 {
     Window root = RootWindow(dpy, screen);
-    struct rect area = {0, 0, DisplayWidth(dpy, screen),
-                        DisplayHeight(dpy, screen)};
+    int count = 0;
+    *primary = 0;
 
     int event_base, error_base, major = 0, minor = 0;
     if (XRRQueryExtension(dpy, &event_base, &error_base) &&
         XRRQueryVersion(dpy, &major, &minor) &&
         (major > 1 || (major == 1 && minor >= 5))) {
-        int count = 0;
-        XRRMonitorInfo *monitors = XRRGetMonitors(dpy, root, True, &count);
-        if (monitors && count > 0) {
-            int chosen = 0;
-            for (int i = 0; i < count; i++) {
-                if (monitors[i].primary) {
-                    chosen = i;
-                    break;
-                }
+        int found = 0;
+        XRRMonitorInfo *info = XRRGetMonitors(dpy, root, True, &found);
+        for (int i = 0; info && i < found && count < MAX_MONITORS; i++) {
+            if (info[i].primary) {
+                *primary = count;
             }
-            area.x = monitors[chosen].x;
-            area.y = monitors[chosen].y;
-            area.w = monitors[chosen].width;
-            area.h = monitors[chosen].height;
+            monitors[count++] = (struct lucidosd_rect){
+                info[i].x, info[i].y, info[i].width, info[i].height};
         }
-        if (monitors) {
-            XRRFreeMonitors(monitors);
+        if (info) {
+            XRRFreeMonitors(info);
         }
     }
+    if (count == 0) {
+        monitors[0] = (struct lucidosd_rect){0, 0, DisplayWidth(dpy, screen),
+                                             DisplayHeight(dpy, screen)};
+        count = 1;
+    }
+    return count;
+}
+
+// Finds the area to place the OSD in: the chosen monitor (see
+// lucidosd_set_monitor), minus panels and docks as reported by the window
+// manager's _NET_WORKAREA.
+static struct lucidosd_rect get_work_area(Display *dpy, int screen,
+                                          int monitor)
+{
+    Window root = RootWindow(dpy, screen);
+    struct lucidosd_rect monitors[MAX_MONITORS];
+    int primary;
+    int monitor_count = get_monitors(dpy, screen, monitors, &primary);
+
+    int pointer[2], *have_pointer = NULL;
+    if (monitor == LUCIDOSD_MONITOR_POINTER) {
+        Window root_ret, child;
+        int win_x, win_y;
+        unsigned int mask;
+        if (XQueryPointer(dpy, root, &root_ret, &child, &pointer[0],
+                          &pointer[1], &win_x, &win_y, &mask)) {
+            have_pointer = pointer;
+        }
+    }
+    struct lucidosd_rect area = monitors[lucidosd_choose_monitor(
+        monitors, monitor_count, monitor, primary, have_pointer)];
 
     // _NET_WORKAREA holds x, y, width, height for each desktop
     Atom type;
@@ -141,10 +166,10 @@ static struct rect get_work_area(Display *dpy, int screen)
         if (desktop < 0 || (unsigned long)(desktop + 1) * 4 > count) {
             desktop = 0;
         }
-        struct rect work = {
+        struct lucidosd_rect work = {
             (int)values[desktop * 4], (int)values[desktop * 4 + 1],
             (int)values[desktop * 4 + 2], (int)values[desktop * 4 + 3]};
-        struct rect clipped = area;
+        struct lucidosd_rect clipped = area;
         if (intersect(&clipped, &work)) {
             area = clipped;
         }
@@ -409,7 +434,8 @@ static void draw_lines(XftDraw *draw, XftColor *color, XftFont *font, int x,
 }
 
 int lucidosd_x11_show(struct lucidosd_x11 *osd, const char *message,
-                      lucidosd_position_t pos, int offset_x, int offset_y)
+                      lucidosd_position_t pos, int offset_x, int offset_y,
+                      int monitor)
 {
     Display *dpy = osd->dpy;
     XftFont *font = osd->font;
@@ -476,8 +502,8 @@ int lucidosd_x11_show(struct lucidosd_x11 *osd, const char *message,
         XFreePixmap(dpy, mask);
     }
 
-    // Position the window within the primary monitor's work area
-    struct rect area = get_work_area(dpy, osd->screen);
+    // Position the window within the chosen monitor's work area
+    struct lucidosd_rect area = get_work_area(dpy, osd->screen, monitor);
     int x, y;
     lucidosd_place(pos, area.x, area.y, area.w, area.h, win_w, win_h,
                    (int)(offset_x * osd->scale + 0.5),
@@ -503,6 +529,13 @@ void lucidosd_x11_hide(struct lucidosd_x11 *osd)
         osd->mapped = 0;
         XSync(osd->dpy, False);
     }
+}
+
+int lucidosd_x11_monitor_count(struct lucidosd_x11 *osd)
+{
+    struct lucidosd_rect monitors[MAX_MONITORS];
+    int primary;
+    return get_monitors(osd->dpy, osd->screen, monitors, &primary);
 }
 
 void lucidosd_x11_destroy(struct lucidosd_x11 *osd)

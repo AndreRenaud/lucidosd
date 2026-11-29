@@ -65,15 +65,19 @@ if ! python3 "$SRC/scripts/visual_test.py" "${visual_args[@]}" \
     FAILED=1
 fi
 
-# Shows text at one position and saves a screenshot of it
+# Shows text at one position and saves a screenshot of it. Extra arguments
+# are osd_show options. Sets MONITORS to the number of monitors.
 capture_single() {
     local position=$1 file=$2 line
+    shift 2
     coproc ONE {
         "${RUN[@]}" "./tests/osd_show$EXE" LucidOSD FF0000FF Monaco 48 \
-            "$position" 2>&1
+            "$position" "$@" 2>&1
     }
     while IFS= read -r line <&"${ONE[0]}"; do
-        [[ ${line%$'\r'} == SHOWN* ]] && break
+        line=${line%$'\r'}
+        [[ $line == MONITORS* ]] && MONITORS=${line#MONITORS }
+        [[ $line == SHOWN* || $line == ERROR* ]] && break
     done
     sleep 0.5
     screenshot "$file"
@@ -81,12 +85,68 @@ capture_single() {
     wait "$ONE_PID" 2>/dev/null || true
 }
 
+# Left edge (x) of the text (pure red) in a screenshot
+text_x() {
+    local bbox
+    bbox=$(convert "$1" -fuzz 25% -fill black +opaque '#FF0000' \
+        -format '%@' info:)
+    bbox=${bbox#*+}
+    echo "${bbox%+*}"
+}
+
+# Checks that text shown with osd_show options ($3...) starts at an x
+# between $1 and $2
+check_text_x() {
+    local low=$1 high=$2 name x
+    shift 2
+    name=two-monitors-$(echo "$*" | tr ' =,' '-')
+    capture_single TOP_LEFT "$OUT/screenshots/$name.png" "$@"
+    x=$(text_x "$OUT/screenshots/$name.png")
+    if ((x >= low && x < high)); then
+        echo "ok - $* shows the text at x=$x ($low to $high)"
+    else
+        echo "not ok - $* shows the text at x=$x (expected $low to $high)"
+        FAILED=1
+    fi
+}
+
+# Moves the X pointer to ($1, $2)
+warp_pointer() {
+    python3 - "$1" "$2" <<'PY'
+import ctypes, sys
+x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XDefaultRootWindow.restype = ctypes.c_ulong
+x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+x11.XWarpPointer.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
+                             ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+                             ctypes.c_uint, ctypes.c_int, ctypes.c_int]
+x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+dpy = x11.XOpenDisplay(None)
+x11.XWarpPointer(dpy, 0, x11.XDefaultRootWindow(dpy), 0, 0, 0, 0,
+                 int(sys.argv[1]), int(sys.argv[2]))
+x11.XCloseDisplay(dpy)
+PY
+}
+
+# Checks the monitor count that the last capture_single reported
+check_monitor_count() {
+    if [[ $MONITORS == "$1" ]]; then
+        echo "ok - lucidosd_monitor_count() is $1"
+    else
+        echo "not ok - lucidosd_monitor_count() is ${MONITORS:-?}" \
+            "(expected $1)"
+        FAILED=1
+    fi
+}
+
 if [[ $PLATFORM == linux ]]; then
     log "Screen geometry test (two monitors, top panel)"
     # Two side-by-side monitors with the right one primary (the '*'), and a
-    # 40px panel along the top advertised by the "window manager"
+    # 40px panel along the top advertised by the "window manager". LEFT
+    # takes Xvfb's only output, so its automatic monitor goes away.
     half=$((SCREEN_W / 2))
-    xrandr --setmonitor LEFT "$half/170x$SCREEN_H/190+0+0" none
+    xrandr --setmonitor LEFT "$half/170x$SCREEN_H/190+0+0" screen
     xrandr --setmonitor '*RIGHT' "$half/170x$SCREEN_H/190+$half+0" none
     xprop -root -f _NET_WORKAREA 32c \
         -set _NET_WORKAREA "0, 40, $SCREEN_W, $((SCREEN_H - 40))"
@@ -106,6 +166,16 @@ if [[ $PLATFORM == linux ]]; then
             "(text at $bbox)"
         FAILED=1
     fi
+
+    log "Monitor selection test (two monitors)"
+    check_text_x 50 $((half / 2)) monitor=0
+    check_monitor_count 2
+    check_text_x $((half + 50)) $((half + half / 2)) monitor=1
+    check_text_x $((half + 50)) $((half + half / 2)) monitor=7
+    warp_pointer 100 100
+    check_text_x 50 $((half / 2)) monitor=POINTER
+    warp_pointer $((half + 100)) 100
+    check_text_x $((half + 50)) $((half + half / 2)) monitor=POINTER
 
     xrandr --delmonitor LEFT
     xrandr --delmonitor RIGHT
@@ -177,6 +247,19 @@ windows)
         /d 96 /f >/dev/null 2>&1
     ;;
 esac
+
+# Last, as sway 1.7 can't remove the output again
+if [[ $PLATFORM == wayland ]]; then
+    log "Monitor selection test (two outputs)"
+    swaymsg -q create_output
+    swaymsg -q output HEADLESS-1 pos 0 0
+    swaymsg -q output HEADLESS-2 mode "${SCREEN_W}x$SCREEN_H" \
+        pos "$SCREEN_W" 0 bg '#FFFFFF' solid_color
+    sleep 1
+    check_text_x 50 $((SCREEN_W / 2)) monitor=0
+    check_monitor_count 2
+    check_text_x $((SCREEN_W + 50)) $((SCREEN_W * 3 / 2)) monitor=1
+fi
 
 kill "$XVFB_PID" 2>/dev/null || true
 

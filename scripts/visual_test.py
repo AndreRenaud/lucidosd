@@ -20,7 +20,9 @@ screenshots belong to the OSD; anything that changed for another reason
   - text with a duration goes away when it expires,
   - two OSDs show at the same time,
   - lucidosd_set_offset() moves the text, and
-  - lucidosd_set_color() and lucidosd_set_font() change text that is shown.
+  - lucidosd_set_color() and lucidosd_set_font() change text that is shown,
+  - with one monitor, every lucidosd_set_monitor() choice uses it. (The
+    containers test two monitors in run-tests.sh.)
 
 System UI along the top and bottom edges (menu bar, Dock, taskbar) can
 change while a test runs, so those bands are ignored; the OSD is always
@@ -95,11 +97,14 @@ class Osd:
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True)
         line = ""
+        self.monitors = 0
         while not line.startswith(("SHOWN", "ERROR")):
             line = self.proc.stdout.readline()
             if not line:
                 break
             line = line.strip()
+            if line.startswith("MONITORS"):
+                self.monitors = int(line.split()[1])
         if not line.startswith("SHOWN"):
             self.proc.kill()
             raise RuntimeError(f"osd_show failed: {line!r}")
@@ -110,10 +115,15 @@ class Osd:
         self.proc.wait(timeout=30)
 
 
+MONITORS = 0  # lucidosd_monitor_count(), from the last Osd
+
+
 def show(text, position, name, *options):
     """Shows the OSD and returns (mask of its pixels, screenshot)."""
+    global MONITORS
     before = grab()
     osd = Osd(text, position, *options)
+    MONITORS = osd.monitors
     time.sleep(SETTLE)
     during = grab()
     osd.close()
@@ -263,6 +273,21 @@ def main():
               f"lucidosd_set_font changes the text size (x{ratio:.2f})")
     else:
         check(False, "lucidosd_set_font: text visible")
+
+    # --- Monitor selection: with one monitor, the first, the pointer's and
+    # one that isn't there are all the same as the primary monitor
+    base = masks["TOP_LEFT"].getbbox()
+    if MONITORS == 1 and base:
+        for choice in ("0", "POINTER", "9"):
+            mask, _ = show("LucidOSD", "TOP_LEFT", f"monitor-{choice}",
+                           f"monitor={choice}")
+            box = mask.getbbox()
+            check(box and abs(box[0] - base[0]) <= 3 and
+                  abs(box[1] - base[1]) <= 3,
+                  f"monitor={choice} uses the only monitor (text at "
+                  f"{box and box[:2]}, primary at {base[:2]})")
+    else:
+        check(MONITORS >= 1, f"lucidosd_monitor_count() is {MONITORS}")
 
     print(f"# {failures} failure(s)" if failures else "# all checks passed")
     return 1 if failures else 0

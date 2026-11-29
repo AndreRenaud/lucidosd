@@ -54,4 +54,48 @@ static inline void lucidosd_place(lucidosd_position_t pos, int area_x,
     }
 }
 
+// The bounds of a monitor, with the same axes as lucidosd_place
+struct lucidosd_rect {
+    int x, y, w, h;
+};
+
+// lucidosd_choose_monitor returns the array index of the monitor in
+// monitors[0..count-1] that shows the OSD for monitor (see
+// lucidosd_set_monitor). primary is the array index of the primary monitor,
+// and pointer the pointer position (x, y), or NULL if it isn't known. If
+// there is no such monitor, it returns primary.
+static inline int
+lucidosd_choose_monitor(const struct lucidosd_rect *monitors, int count,
+                        int monitor, int primary, const int *pointer)
+{
+    if (monitor >= 0 && monitor < count) {
+        // Indexes go from left to right, then from top to bottom
+        for (int i = 0; i < count; i++) {
+            const struct lucidosd_rect *a = &monitors[i];
+            int rank = 0;
+            for (int j = 0; j < count; j++) {
+                const struct lucidosd_rect *b = &monitors[j];
+                if (b->x < a->x ||
+                    (b->x == a->x &&
+                     (b->y < a->y || (b->y == a->y && j < i)))) {
+                    rank++;
+                }
+            }
+            if (rank == monitor) {
+                return i;
+            }
+        }
+    }
+    if (monitor == LUCIDOSD_MONITOR_POINTER && pointer) {
+        for (int i = 0; i < count; i++) {
+            const struct lucidosd_rect *m = &monitors[i];
+            if (pointer[0] >= m->x && pointer[0] < m->x + m->w &&
+                pointer[1] >= m->y && pointer[1] < m->y + m->h) {
+                return i;
+            }
+        }
+    }
+    return primary;
+}
+
 #endif

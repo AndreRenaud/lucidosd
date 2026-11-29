@@ -10,6 +10,12 @@
 // are rendered at the largest output scale so text is sharp on HiDPI
 // screens.
 //
+// lucidosd_set_monitor() picks a wl_output by its position (from
+// xdg-output, as wlroots always gives 0,0 in wl_output). There is no
+// primary output and no global pointer position, so for
+// LUCIDOSD_MONITOR_PRIMARY and LUCIDOSD_MONITOR_POINTER the compositor
+// chooses the output.
+//
 // Each OSD has its own Wayland connection. Wayland events are handled
 // during each call, so nothing needs servicing in between. lucidosd_linux.c
 // never calls into this backend from two threads at once.
@@ -32,6 +38,7 @@
 #include "lucidosd_internal.h"
 #include "lucidosd_linux.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
+#include "xdg-output-unstable-v1-client-protocol.h"
 
 struct buffer {
     struct wl_buffer *wl;
@@ -43,7 +50,9 @@ struct buffer {
 
 struct output {
     struct wl_output *wl;
+    struct zxdg_output_v1 *xdg;
     uint32_t name;
+    int x, y; // Position in the compositor's global space
     int scale;
     struct output *next;
 };
@@ -54,10 +63,12 @@ struct lucidosd_wayland {
     struct wl_compositor *compositor;
     struct wl_shm *shm;
     struct zwlr_layer_shell_v1 *layer_shell;
+    struct zxdg_output_manager_v1 *output_manager; // NULL if not supported
     struct output *outputs;
 
     struct wl_surface *surface;
     struct zwlr_layer_surface_v1 *layer_surface;
+    uint32_t surface_output; // Registry name of its output, 0 for any
     int configured;
     int closed;
     struct buffer *buffers;
@@ -70,15 +81,20 @@ struct lucidosd_wayland {
     uint32_t red, green, blue, alpha;
 };
 
-// --- Outputs (for the scale factor) ---------------------------------------
+// --- Outputs (for monitor selection and the scale factor) -----------------
 
 static void output_geometry(void *data, struct wl_output *wl, int32_t x,
                             int32_t y, int32_t phys_w, int32_t phys_h,
                             int32_t subpixel, const char *make,
                             const char *model, int32_t transform)
 {
-    (void)data, (void)wl, (void)x, (void)y, (void)phys_w, (void)phys_h;
+    (void)wl, (void)phys_w, (void)phys_h;
     (void)subpixel, (void)make, (void)model, (void)transform;
+    struct output *o = data;
+    if (!o->xdg) { // xdg-output gives a better position
+        o->x = x;
+        o->y = y;
+    }
 }
 
 static void output_mode(void *data, struct wl_output *wl, uint32_t flags,
@@ -106,8 +122,61 @@ static const struct wl_output_listener output_listener = {
     .scale = output_scale,
 };
 
-// The scale to render at: the largest of all outputs, since the compositor
-// picks the output and the surface may move between them
+static void xdg_output_position(void *data, struct zxdg_output_v1 *xdg,
+                                int32_t x, int32_t y)
+{
+    (void)xdg;
+    struct output *o = data;
+    o->x = x;
+    o->y = y;
+}
+
+static void xdg_output_size(void *data, struct zxdg_output_v1 *xdg,
+                            int32_t width, int32_t height)
+{
+    (void)data, (void)xdg, (void)width, (void)height;
+}
+
+static void xdg_output_done(void *data, struct zxdg_output_v1 *xdg)
+{
+    (void)data, (void)xdg;
+}
+
+static void xdg_output_text(void *data, struct zxdg_output_v1 *xdg,
+                            const char *text)
+{
+    (void)data, (void)xdg, (void)text;
+}
+
+static const struct zxdg_output_v1_listener xdg_output_listener = {
+    .logical_position = xdg_output_position,
+    .logical_size = xdg_output_size,
+    .done = xdg_output_done,
+    .name = xdg_output_text,
+    .description = xdg_output_text,
+};
+
+// Asks for the output's position, if the compositor supports xdg-output
+static void watch_output(struct lucidosd_wayland *osd, struct output *o)
+{
+    if (osd->output_manager && !o->xdg) {
+        o->xdg =
+            zxdg_output_manager_v1_get_xdg_output(osd->output_manager, o->wl);
+        zxdg_output_v1_add_listener(o->xdg, &xdg_output_listener, o);
+    }
+}
+
+static void free_output(struct output *o)
+{
+    if (o->xdg) {
+        zxdg_output_v1_destroy(o->xdg);
+    }
+    wl_output_destroy(o->wl);
+    free(o);
+}
+
+// The scale to render at when the compositor picks the output: the largest
+// of all outputs, since the surface may move between them
 static int max_scale(struct lucidosd_wayland *osd)
 {
     int scale = 1;
@@ -117,6 +186,24 @@ static int max_scale(struct lucidosd_wayland *osd)
         }
     }
     return scale;
+}
+
+#define MAX_OUTPUTS 32
+
+// The output for monitor (see lucidosd_set_monitor), or NULL to let the
+// compositor choose
+static struct output *choose_output(struct lucidosd_wayland *osd, int monitor)
+{
+    struct output *outputs[MAX_OUTPUTS];
+    struct lucidosd_rect rects[MAX_OUTPUTS];
+    int count = 0;
+    for (struct output *o = osd->outputs; o && count < MAX_OUTPUTS;
+         o = o->next) {
+        outputs[count] = o;
+        rects[count++] = (struct lucidosd_rect){o->x, o->y, 0, 0};
+    }
+    int i = lucidosd_choose_monitor(rects, count, monitor, -1, NULL);
+    return i >= 0 ? outputs[i] : NULL;
 }
 
 // --- Registry --------------------------------------------------------------
@@ -135,6 +222,13 @@ static void registry_global(void *data, struct wl_registry *registry,
     } else if (strcmp(interface, zwlr_layer_shell_v1_interface.name) == 0) {
         osd->layer_shell = wl_registry_bind(
             registry, name, &zwlr_layer_shell_v1_interface, 1);
+    } else if (strcmp(interface, zxdg_output_manager_v1_interface.name) ==
+               0) {
+        osd->output_manager = wl_registry_bind(
+            registry, name, &zxdg_output_manager_v1_interface, 1);
+        for (struct output *o = osd->outputs; o; o = o->next) {
+            watch_output(osd, o);
+        }
     } else if (strcmp(interface, wl_output_interface.name) == 0 &&
                version >= 2) {
         struct output *o = calloc(1, sizeof(*o));
@@ -147,6 +241,7 @@ static void registry_global(void *data, struct wl_registry *registry,
         wl_output_add_listener(o->wl, &output_listener, o);
         o->next = osd->outputs;
         osd->outputs = o;
+        watch_output(osd, o);
     }
 }
 
@@ -159,8 +254,7 @@ static void registry_global_remove(void *data, struct wl_registry *registry,
         if ((*o)->name == name) {
             struct output *gone = *o;
             *o = gone->next;
-            wl_output_destroy(gone->wl);
-            free(gone);
+            free_output(gone);
             return;
         }
     }
@@ -203,11 +297,12 @@ static void destroy_surface(struct lucidosd_wayland *osd)
         wl_surface_destroy(osd->surface);
         osd->surface = NULL;
     }
+    osd->surface_output = 0;
     osd->configured = 0;
     osd->closed = 0;
 }
 
-static int create_surface(struct lucidosd_wayland *osd)
+static int create_surface(struct lucidosd_wayland *osd, struct output *output)
 {
     osd->surface = wl_compositor_create_surface(osd->compositor);
     if (!osd->surface) {
@@ -219,11 +314,12 @@ static int create_surface(struct lucidosd_wayland *osd)
     wl_region_destroy(empty);
 
     osd->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
-        osd->layer_shell, osd->surface, NULL,
+        osd->layer_shell, osd->surface, output ? output->wl : NULL,
         ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "lucidosd");
     if (!osd->layer_surface) {
         return 0;
     }
+    osd->surface_output = output ? output->name : 0;
     zwlr_layer_surface_v1_add_listener(osd->layer_surface, &layer_listener,
                                        osd);
     zwlr_layer_surface_v1_set_keyboard_interactivity(osd->layer_surface, 0);
@@ -406,18 +502,24 @@ static void draw_glyph(struct lucidosd_wayland *osd, FT_GlyphSlot slot,
 }
 
 int lucidosd_wayland_show(struct lucidosd_wayland *osd, const char *message,
-                          lucidosd_position_t pos, int offset_x, int offset_y)
+                          lucidosd_position_t pos, int offset_x, int offset_y,
+                          int monitor)
 {
     // Pick up output changes and buffer releases
     if (wl_display_roundtrip(osd->display) < 0) {
         return -4;
     }
     free_released_buffers(osd);
-    if (osd->closed) {
+
+    // A layer surface stays on the output it was made for, so a change of
+    // output needs a new surface
+    struct output *output = choose_output(osd, monitor);
+    if (osd->closed || (osd->surface &&
+                        osd->surface_output != (output ? output->name : 0))) {
         destroy_surface(osd);
     }
 
-    int scale = max_scale(osd);
+    int scale = output ? output->scale : max_scale(osd);
     if (scale != osd->face_scale) {
         FT_Set_Pixel_Sizes(osd->face, 0,
                            (FT_UInt)(osd->font_size * scale + 0.5));
@@ -468,7 +570,7 @@ int lucidosd_wayland_show(struct lucidosd_wayland *osd, const char *message,
         ctx.baseline += line_height;
     }
 
-    if (!osd->surface && !create_surface(osd)) {
+    if (!osd->surface && !create_surface(osd, output)) {
         destroy_surface(osd);
         return -4;
     }
@@ -576,8 +678,10 @@ static void free_osd(struct lucidosd_wayland *osd)
         while (osd->outputs) {
             struct output *o = osd->outputs;
             osd->outputs = o->next;
-            wl_output_destroy(o->wl);
-            free(o);
+            free_output(o);
+        }
+        if (osd->output_manager) {
+            zxdg_output_manager_v1_destroy(osd->output_manager);
         }
         // Version 1 objects without a destructor request: destroy the
         // proxies only
@@ -621,7 +725,8 @@ int lucidosd_wayland_create(struct lucidosd_wayland **result, uint32_t color,
     }
     osd->registry = wl_display_get_registry(osd->display);
     wl_registry_add_listener(osd->registry, &registry_listener, osd);
-    // Two roundtrips: one for the globals, one for the outputs' scales
+    // Two roundtrips: one for the globals, one for the outputs' scales and
+    // positions
     if (wl_display_roundtrip(osd->display) < 0 ||
         wl_display_roundtrip(osd->display) < 0) {
         free_osd(osd);
@@ -640,6 +745,18 @@ int lucidosd_wayland_create(struct lucidosd_wayland **result, uint32_t color,
 
     *result = osd;
     return 0;
+}
+
+int lucidosd_wayland_monitor_count(struct lucidosd_wayland *osd)
+{
+    if (wl_display_roundtrip(osd->display) < 0) {
+        return -4;
+    }
+    int count = 0;
+    for (struct output *o = osd->outputs; o; o = o->next) {
+        count++;
+    }
+    return count;
 }
 
 void lucidosd_wayland_destroy(struct lucidosd_wayland *osd)

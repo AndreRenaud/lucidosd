@@ -35,6 +35,7 @@ struct lucidosd {
     lucidosd_position_t pos;
     int visible;
     int offset_x, offset_y;
+    int monitor;
 
     // Display timeout
     pthread_t timer;
@@ -55,11 +56,11 @@ static int backend_show(struct lucidosd *osd, const char *message,
 #ifdef LUCIDOSD_WAYLAND
     if (osd->backend == BACKEND_WAYLAND) {
         return lucidosd_wayland_show(osd->impl, message, pos, osd->offset_x,
-                                     osd->offset_y);
+                                     osd->offset_y, osd->monitor);
     }
 #endif
     return lucidosd_x11_show(osd->impl, message, pos, osd->offset_x,
-                             osd->offset_y);
+                             osd->offset_y, osd->monitor);
 }
 
 static void backend_hide(struct lucidosd *osd)
@@ -92,6 +93,16 @@ static int backend_set_font(struct lucidosd *osd, const char *font_name,
     }
 #endif
     return lucidosd_x11_set_font(osd->impl, font_name, font_size);
+}
+
+static int backend_monitor_count(struct lucidosd *osd)
+{
+#ifdef LUCIDOSD_WAYLAND
+    if (osd->backend == BACKEND_WAYLAND) {
+        return lucidosd_wayland_monitor_count(osd->impl);
+    }
+#endif
+    return lucidosd_x11_monitor_count(osd->impl);
 }
 
 static void backend_destroy(struct lucidosd *osd)
@@ -230,6 +241,7 @@ int lucidosd_create(lucidosd_t **result, uint32_t color,
         return -4;
     }
     osd->offset_x = osd->offset_y = LUCIDOSD_DEFAULT_OFFSET;
+    osd->monitor = LUCIDOSD_MONITOR_PRIMARY;
 
     pthread_condattr_t attr;
     pthread_condattr_init(&attr);
@@ -361,6 +373,32 @@ int lucidosd_set_offset(lucidosd_t *osd, int x, int y)
     osd->offset_x = x;
     osd->offset_y = y;
     int ret = redraw(osd);
+    pthread_mutex_unlock(&g_lock);
+    return ret;
+}
+
+int lucidosd_set_monitor(lucidosd_t *osd, int monitor)
+{
+    if (!osd) {
+        return -1;
+    }
+    if (monitor < LUCIDOSD_MONITOR_POINTER) {
+        return -2; // Invalid monitor
+    }
+    pthread_mutex_lock(&g_lock);
+    osd->monitor = monitor;
+    int ret = redraw(osd);
+    pthread_mutex_unlock(&g_lock);
+    return ret;
+}
+
+int lucidosd_monitor_count(lucidosd_t *osd)
+{
+    if (!osd) {
+        return -1;
+    }
+    pthread_mutex_lock(&g_lock);
+    int ret = backend_monitor_count(osd);
     pthread_mutex_unlock(&g_lock);
     return ret;
 }

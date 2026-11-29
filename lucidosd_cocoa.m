@@ -57,6 +57,7 @@
 @property(strong) NSFont *font;
 @property(assign) int offsetX;
 @property(assign) int offsetY;
+@property(assign) int monitor;
 @property(copy) NSString *text;
 @property(assign) lucidosd_position_t pos;
 @end
@@ -78,6 +79,7 @@
     _lock = OS_UNFAIR_LOCK_INIT;
     self.font = font;
     self.offsetX = self.offsetY = LUCIDOSD_DEFAULT_OFFSET;
+    self.monitor = LUCIDOSD_MONITOR_PRIMARY;
 
     self.window = [[LucidOSDWindow alloc]
         initWithContentRect:NSMakeRect(0, 0, 1, 1)
@@ -180,6 +182,40 @@ static CGPathRef create_glyph_path(CTFrameRef frame, CGPoint frame_origin)
     return path;
 }
 
+// The screen that shows the OSD (see lucidosd_set_monitor). The primary
+// screen is the first one, with the menu bar. Main thread only.
+static NSScreen *choose_screen(int monitor)
+{
+    NSArray<NSScreen *> *screens = [NSScreen screens];
+    enum { max_screens = 32 };
+    struct lucidosd_rect rects[max_screens];
+    int count = (int)MIN(screens.count, (NSUInteger)max_screens);
+    if (count == 0) {
+        return nil;
+    }
+    // Core Graphics bounds have a top-left origin, like lucidosd_place
+    for (int i = 0; i < count; i++) {
+        NSNumber *number = screens[i].deviceDescription[@"NSScreenNumber"];
+        CGRect b = CGDisplayBounds(number.unsignedIntValue);
+        rects[i] =
+            (struct lucidosd_rect){(int)b.origin.x, (int)b.origin.y,
+                                   (int)b.size.width, (int)b.size.height};
+    }
+    int pointer[2], *have_pointer = NULL;
+    if (monitor == LUCIDOSD_MONITOR_POINTER) {
+        CGEventRef event = CGEventCreate(NULL);
+        if (event) {
+            CGPoint p = CGEventGetLocation(event);
+            CFRelease(event);
+            pointer[0] = (int)floor(p.x);
+            pointer[1] = (int)floor(p.y);
+            have_pointer = pointer;
+        }
+    }
+    return screens[lucidosd_choose_monitor(rects, count, monitor, 0,
+                                           have_pointer)];
+}
+
 // Lays out and shows text. Main thread only.
 - (void)render
 {
@@ -209,10 +245,9 @@ static CGPathRef create_glyph_path(CTFrameRef frame, CGPoint frame_origin)
         framesetter, CFRangeMake(0, 0), frame_path, NULL);
     CGPathRef glyph_path = create_glyph_path(frame, text_rect.origin);
 
-    // Place the window on the primary screen (the one with the menu bar),
-    // avoiding the menu bar and Dock. lucidosd_place works top-down, while
-    // Cocoa's y axis points up.
-    NSScreen *screen = [NSScreen screens].firstObject;
+    // Place the window on the chosen screen, avoiding the menu bar and Dock.
+    // lucidosd_place works top-down, while Cocoa's y axis points up.
+    NSScreen *screen = choose_screen(self.monitor);
     NSRect area = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1024, 768);
     int x, y_down;
     lucidosd_place(self.pos, 0, 0, (int)area.size.width,
@@ -540,4 +575,41 @@ int lucidosd_set_offset(lucidosd_t *handle, int x, int y)
       [osd redraw];
     });
     return 0;
+}
+
+int lucidosd_set_monitor(lucidosd_t *handle, int monitor)
+{
+    if (!handle) {
+        return -1;
+    }
+    if (monitor < LUCIDOSD_MONITOR_POINTER) {
+        return -2; // Invalid monitor
+    }
+    LucidOSDController *osd = controller(handle);
+    update_on_main_thread(osd, ^{
+      osd.monitor = monitor;
+      [osd redraw];
+    });
+    return 0;
+}
+
+int lucidosd_monitor_count(lucidosd_t *handle)
+{
+    if (!handle) {
+        return -1;
+    }
+    // Core Graphics may be used from any thread. A mirror of another
+    // display is not a separate screen.
+    CGDirectDisplayID displays[32];
+    uint32_t found = 0;
+    if (CGGetActiveDisplayList(32, displays, &found) != kCGErrorSuccess) {
+        return -4;
+    }
+    int count = 0;
+    for (uint32_t i = 0; i < found; i++) {
+        if (CGDisplayMirrorsDisplay(displays[i]) == kCGNullDirectDisplay) {
+            count++;
+        }
+    }
+    return count;
 }

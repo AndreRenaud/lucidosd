@@ -184,6 +184,14 @@ LucidOSD puts the text in the work area of the primary monitor. The work area
 does not include the menu bar, the Dock, the taskbar and the desktop panels.
 On Wayland, the compositor selects the monitor.
 
+### `int lucidosd_set_monitor(lucidosd_t *osd, int monitor)`
+
+Selects the monitor: an index from 0 to `lucidosd_monitor_count(osd) - 1`,
+`LUCIDOSD_MONITOR_PRIMARY` (the default) or `LUCIDOSD_MONITOR_POINTER` (the
+monitor with the mouse pointer). The indexes go from left to right, then from
+top to bottom. If the monitor is not there, LucidOSD uses the primary monitor.
+On Wayland, the two special values let the compositor select the monitor.
+
 ### Return values
 
 All functions return `0` on success, or a negative error code:

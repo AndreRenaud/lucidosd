@@ -22,7 +22,7 @@ LINUX_PKGS=x11 xext xrandr xrender xft fontconfig
 ifeq ($(WAYLAND),1)
 LINUX_PKGS+=wayland-client freetype2
 PLATFORM_SRC+=lucidosd_wayland.c gen/wlr-layer-shell-unstable-v1-protocol.c \
-	gen/xdg-shell-protocol.c
+	gen/xdg-shell-protocol.c gen/xdg-output-unstable-v1-protocol.c
 CFLAGS+=-DLUCIDOSD_WAYLAND -Igen
 WAYLAND_SCANNER?=$(shell $(PKG_CONFIG) --variable=wayland_scanner wayland-scanner)
 WAYLAND_PROTOCOLS_DIR?=$(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)
@@ -75,6 +75,7 @@ tests/%$(EXE): tests/%.o $(LIB)
 
 # Wayland protocol code, generated with wayland-scanner. The layer-shell
 # protocol refers to xdg_popup, so xdg-shell's code is needed too.
+# xdg-output gives the positions of the outputs.
 gen/%-client-protocol.h: protocols/%.xml
 	@mkdir -p gen
 	$(WAYLAND_SCANNER) client-header $< $@
@@ -87,7 +88,18 @@ gen/xdg-shell-protocol.c: $(WAYLAND_PROTOCOLS_DIR)/stable/xdg-shell/xdg-shell.xm
 	@mkdir -p gen
 	$(WAYLAND_SCANNER) private-code $< $@
 
-lucidosd_wayland.o: gen/wlr-layer-shell-unstable-v1-client-protocol.h
+XDG_OUTPUT_XML=$(WAYLAND_PROTOCOLS_DIR)/unstable/xdg-output/xdg-output-unstable-v1.xml
+
+gen/xdg-output-unstable-v1-protocol.c: $(XDG_OUTPUT_XML)
+	@mkdir -p gen
+	$(WAYLAND_SCANNER) private-code $< $@
+
+gen/xdg-output-unstable-v1-client-protocol.h: $(XDG_OUTPUT_XML)
+	@mkdir -p gen
+	$(WAYLAND_SCANNER) client-header $< $@
+
+lucidosd_wayland.o: gen/wlr-layer-shell-unstable-v1-client-protocol.h \
+	gen/xdg-output-unstable-v1-client-protocol.h
 
 format:
 	$(CLANG_FORMAT) -i lucidosd*.c *.m example.c $(HEADERS) tests/*.c

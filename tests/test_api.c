@@ -47,6 +47,8 @@ static void test_null_handle(void)
     CHECK_EQ(lucidosd_set_color(NULL, k_color), -1);
     CHECK_EQ(lucidosd_set_font(NULL, "Monaco", 20.0), -1);
     CHECK_EQ(lucidosd_set_offset(NULL, 10, 10), -1);
+    CHECK_EQ(lucidosd_set_monitor(NULL, 0), -1);
+    CHECK_EQ(lucidosd_monitor_count(NULL), -1);
     CHECK_EQ(lucidosd_destroy(NULL), -1);
 }
 
@@ -105,6 +107,28 @@ static void test_appearance(void)
     CHECK_EQ(lucidosd_set_offset(osd, -1, 0), -2);
     CHECK_EQ(lucidosd_set_offset(osd, 0, -1), -2);
 
+    CHECK_EQ(lucidosd_destroy(osd), 0);
+}
+
+static void test_monitor(void)
+{
+    lucidosd_t *osd = NULL;
+    CHECK_EQ(lucidosd_create(&osd, k_color, "Monaco", 32.0), 0);
+    int count = lucidosd_monitor_count(osd);
+    CHECK_EQ(count >= 1, 1);
+
+    // Before anything is shown
+    CHECK_EQ(lucidosd_set_monitor(osd, LUCIDOSD_MONITOR_POINTER), 0);
+    CHECK_EQ(lucidosd_text(osd, "Monitor", OSD_TOP_LEFT, 0), 0);
+    // While text is shown: it moves
+    CHECK_EQ(lucidosd_set_monitor(osd, count - 1), 0);
+    CHECK_EQ(lucidosd_set_monitor(osd, 0), 0);
+    // No such monitor: the primary monitor is used
+    CHECK_EQ(lucidosd_set_monitor(osd, count + 5), 0);
+    CHECK_EQ(lucidosd_text(osd, "Primary", OSD_TOP_LEFT, 0), 0);
+    CHECK_EQ(lucidosd_set_monitor(osd, LUCIDOSD_MONITOR_PRIMARY), 0);
+
+    CHECK_EQ(lucidosd_set_monitor(osd, LUCIDOSD_MONITOR_POINTER - 1), -2);
     CHECK_EQ(lucidosd_destroy(osd), 0);
 }
 
@@ -172,7 +196,11 @@ static void *thread_spam(void *arg)
             failures++;
         }
         if (i % 5 == 0 && (lucidosd_set_color(osd, 0xFFFF00FF) != 0 ||
-                           lucidosd_set_offset(osd, i, i) != 0)) {
+                           lucidosd_set_offset(osd, i, i) != 0 ||
+                           lucidosd_set_monitor(
+                               osd, i % 2 ? LUCIDOSD_MONITOR_POINTER
+                                          : LUCIDOSD_MONITOR_PRIMARY) != 0 ||
+                           lucidosd_monitor_count(osd) < 1)) {
             failures++;
         }
     }
@@ -221,6 +249,7 @@ int main(void)
     test_create_validation();
     test_text();
     test_appearance();
+    test_monitor();
     test_timeout();
     test_multiple();
     test_threads();

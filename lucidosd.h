@@ -72,6 +72,26 @@ int lucidosd_set_font(lucidosd_t *osd, const char *font_name,
 // @return 0 on success, negative value on error.
 int lucidosd_set_offset(lucidosd_t *osd, int x, int y);
 
+// Special values for lucidosd_set_monitor()
+#define LUCIDOSD_MONITOR_PRIMARY (-1) // The primary monitor (the default)
+#define LUCIDOSD_MONITOR_POINTER (-2) // The monitor with the mouse pointer
+
+// lucidosd_set_monitor chooses the monitor that shows the OSD: an index
+// from 0 to lucidosd_monitor_count() - 1, LUCIDOSD_MONITOR_PRIMARY or
+// LUCIDOSD_MONITOR_POINTER. The indexes go from left to right, then from
+// top to bottom. The monitor is chosen each time the text is drawn; if
+// there is no monitor with the index then, the primary monitor is used.
+// Text that is on the screen moves immediately.
+// On Wayland there is no primary monitor and the pointer position is not
+// known: for both values, the compositor chooses the monitor (usually the
+// one with the focus).
+// @return 0 on success, negative value on error.
+int lucidosd_set_monitor(lucidosd_t *osd, int monitor);
+
+// lucidosd_monitor_count returns the number of monitors, or a negative
+// value on error.
+int lucidosd_monitor_count(lucidosd_t *osd);
+
 // lucidosd_bar displays a progress bar on the screen.
 // Not implemented: no backend defines this function, so a call to it does
 // not link.

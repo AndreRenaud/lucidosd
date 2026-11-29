@@ -4,7 +4,7 @@
 // For every position it prints "SHOWN <index> <name>" to stdout, then waits
 // for a line on stdin before moving on. It prints "DONE" before exiting.
 // If a position (index or name, e.g. BOTTOM_LEFT) is given, only that
-// position is shown.
+// position is shown. Before that it prints "MONITORS <count>".
 //
 // Usage: osd_show [text] [color-hex-rgba] [font] [size] [position]
 // [option...]
@@ -15,6 +15,8 @@
 //   second=POS:TEXT    also show TEXT at POS with a second OSD
 //   recolor=RRGGBBAA   lucidosd_set_color() after the text is shown
 //   resize=SIZE        lucidosd_set_font() with SIZE after the text is shown
+//   monitor=M          lucidosd_set_monitor(M) before the text is shown: an
+//                      index, PRIMARY or POINTER
 
 #include "lucidosd.h"
 #include <stdio.h>
@@ -72,6 +74,7 @@ int main(int argc, char *argv[])
     uint32_t recolor = 0;
     int recolor_set = 0;
     double resize = 0;
+    int monitor = LUCIDOSD_MONITOR_PRIMARY;
     for (int i = 6; i < argc; i++) {
         const char *arg = argv[i];
         if (strncmp(arg, "duration=", 9) == 0) {
@@ -95,6 +98,12 @@ int main(int argc, char *argv[])
             recolor_set = 1;
         } else if (strncmp(arg, "resize=", 7) == 0) {
             resize = atof(arg + 7);
+        } else if (strcmp(arg, "monitor=PRIMARY") == 0) {
+            monitor = LUCIDOSD_MONITOR_PRIMARY;
+        } else if (strcmp(arg, "monitor=POINTER") == 0) {
+            monitor = LUCIDOSD_MONITOR_POINTER;
+        } else if (strncmp(arg, "monitor=", 8) == 0) {
+            monitor = atoi(arg + 8);
         } else {
             printf("ERROR option %s\n", arg);
             return 1;
@@ -105,6 +114,10 @@ int main(int argc, char *argv[])
     int ret = lucidosd_create(&osd, color, font, size);
     if (ret != 0) {
         return fail("create", ret, NULL, NULL);
+    }
+    printf("MONITORS %d\n", lucidosd_monitor_count(osd));
+    if ((ret = lucidosd_set_monitor(osd, monitor)) != 0) {
+        return fail("monitor", ret, osd, NULL);
     }
     if (offset_x >= 0 &&
         (ret = lucidosd_set_offset(osd, offset_x, offset_y)) != 0) {
