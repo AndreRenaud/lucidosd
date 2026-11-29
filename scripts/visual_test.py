@@ -21,6 +21,8 @@ screenshots belong to the OSD; anything that changed for another reason
   - two OSDs show at the same time,
   - lucidosd_set_offset() moves the text, and
   - lucidosd_set_color() and lucidosd_set_font() change text that is shown,
+  - lucidosd_bar() fills its bar in proportion, with the label on the left,
+  - a symbol (U+1F50A, a speaker) is drawn, not the box for a missing glyph,
   - with one monitor, every lucidosd_set_monitor() choice uses it. (The
     containers test two monitors in run-tests.sh.)
 
@@ -273,6 +275,48 @@ def main():
               f"lucidosd_set_font changes the text size (x{ratio:.2f})")
     else:
         check(False, "lucidosd_set_font: text visible")
+
+    # --- Bars: a half-full bar has about half of its middle row in the text
+    # colour (the outline and the filled part). Red pixels, not the mask, so
+    # that an opaque box (Wine) does not count.
+    def red_run(shot, mask, box):
+        row = (box[1] + box[3]) // 2
+        return sum(1 for x in range(box[0], box[2])
+                   if mask.getpixel((x, row)) and is_red(shot.getpixel((x, row))))
+
+    def is_red(p):
+        return p[0] > 128 and p[1] < 100 and p[2] < 100
+
+    mask, shot = show("", "MIDDLE_CENTER", "bar-half", "bar=0.5")
+    box = mask.getbbox()
+    if box:
+        ratio = red_run(shot, mask, box) / (box[2] - box[0])
+        check(0.4 <= ratio <= 0.65 and box[2] - box[0] > 3 * (box[3] - box[1]),
+              f"lucidosd_bar(0.5) fills half the bar ({ratio:.0%} of "
+              f"{box[2] - box[0]}x{box[3] - box[1]})")
+        bar_w = box[2] - box[0]
+        mask, shot = show("Volume", "MIDDLE_CENTER", "bar-label", "bar=1")
+        labelled = mask.getbbox()
+        # The label adds width on the left of the bar, which is full
+        check(labelled and labelled[2] - labelled[0] > bar_w * 1.2 and
+              red_run(shot, mask, (labelled[2] - bar_w, labelled[1],
+                                   labelled[2], labelled[3])) > bar_w * 0.8,
+              f"lucidosd_bar shows the label on the left of the bar "
+              f"({labelled and labelled[2] - labelled[0]} px wide, bar "
+              f"{bar_w} px)")
+    else:
+        check(False, "lucidosd_bar: bar visible")
+
+    # --- Symbols: a speaker draws differently from a character that no font
+    # has (which draws a box)
+    symbol, _ = show("\U0001F50A", "MIDDLE_CENTER", "symbol")
+    missing, _ = show("\U0010FFFD", "MIDDLE_CENTER", "missing-glyph")
+    differ = count(ImageChops.logical_xor(symbol, missing))
+    biggest = max(count(symbol), count(missing))
+    check(count(symbol) >= MIN_PIXELS and differ > biggest * 0.3,
+          f"a speaker symbol is drawn ({count(symbol)} pixels, "
+          f"{differ} differ from a missing glyph's {count(missing)})",
+          todo="known Wine limitation" if ARGS.box_ok else None)
 
     # --- Monitor selection: with one monitor, the first, the pointer's and
     # one that isn't there are all the same as the primary monitor

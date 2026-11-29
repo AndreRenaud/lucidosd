@@ -17,11 +17,28 @@
 //   resize=SIZE        lucidosd_set_font() with SIZE after the text is shown
 //   monitor=M          lucidosd_set_monitor(M) before the text is shown: an
 //                      index, PRIMARY or POINTER
+//   bar=VALUE          show a bar with the text as its label (none if empty)
 
 #include "lucidosd.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+// main()'s arguments use the ANSI code page: get them again as UTF-8
+static char **utf8_args(int *argc)
+{
+    wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), argc);
+    char **args = calloc((size_t)*argc + 1, sizeof(*args));
+    for (int i = 0; wide && args && i < *argc; i++) {
+        int len = WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, NULL, 0, 0, 0);
+        args[i] = malloc((size_t)len);
+        WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, args[i], len, 0, 0);
+    }
+    return args;
+}
+#endif
 
 static const char *k_names[] = {
     "TOP_LEFT",    "TOP_CENTER",    "TOP_RIGHT",
@@ -55,6 +72,9 @@ static int fail(const char *what, int ret, lucidosd_t *a, lucidosd_t *b)
 
 int main(int argc, char *argv[])
 {
+#ifdef _WIN32
+    argv = utf8_args(&argc);
+#endif
     const char *text = argc > 1 ? argv[1] : "LucidOSD";
     uint32_t color =
         argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 16) : 0xFF0000FF;
@@ -75,6 +95,7 @@ int main(int argc, char *argv[])
     int recolor_set = 0;
     double resize = 0;
     int monitor = LUCIDOSD_MONITOR_PRIMARY;
+    double bar = -1;
     for (int i = 6; i < argc; i++) {
         const char *arg = argv[i];
         if (strncmp(arg, "duration=", 9) == 0) {
@@ -104,6 +125,8 @@ int main(int argc, char *argv[])
             monitor = LUCIDOSD_MONITOR_POINTER;
         } else if (strncmp(arg, "monitor=", 8) == 0) {
             monitor = atoi(arg + 8);
+        } else if (strncmp(arg, "bar=", 4) == 0) {
+            bar = atof(arg + 4);
         } else {
             printf("ERROR option %s\n", arg);
             return 1;
@@ -137,7 +160,10 @@ int main(int argc, char *argv[])
 
     char line[64];
     for (int pos = first; pos <= last; pos++) {
-        ret = lucidosd_text(osd, text, (lucidosd_position_t)pos, duration);
+        ret = bar >= 0 ? lucidosd_bar(osd, text[0] ? text : NULL, bar,
+                                      (lucidosd_position_t)pos, duration)
+                       : lucidosd_text(osd, text, (lucidosd_position_t)pos,
+                                       duration);
         if (ret != 0) {
             return fail("text", ret, osd, second);
         }

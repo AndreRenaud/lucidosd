@@ -2,7 +2,8 @@
 //
 // Each OSD is a borderless, click-through window at status-bar level that
 // appears on every Space and over full-screen apps. A layer in its content
-// view is filled with the text colour and masked to the outline of the text.
+// view is filled with the text colour and masked with the text, which Core
+// Text draws into an alpha-only bitmap.
 //
 // Threading: AppKit may only be used from the main thread.
 // - lucidosd_text() and the lucidosd_set_*() functions may be called from
@@ -59,6 +60,7 @@
 @property(assign) int offsetY;
 @property(assign) int monitor;
 @property(copy) NSString *text;
+@property(assign) double bar; // LUCIDOSD_NO_BAR, or 0 to 1
 @property(assign) lucidosd_position_t pos;
 @end
 
@@ -133,55 +135,6 @@
     self.window.alphaValue = alpha;
 }
 
-// Builds a path containing the outlines of every glyph in frame
-static CGPathRef create_glyph_path(CTFrameRef frame, CGPoint frame_origin)
-{
-    CGMutablePathRef path = CGPathCreateMutable();
-    CFArrayRef lines = CTFrameGetLines(frame);
-    CFIndex line_count = CFArrayGetCount(lines);
-    if (line_count == 0) {
-        return path;
-    }
-
-    CGPoint origins[line_count];
-    CTFrameGetLineOrigins(frame, CFRangeMake(0, 0), origins);
-
-    for (CFIndex i = 0; i < line_count; i++) {
-        CTLineRef line = CFArrayGetValueAtIndex(lines, i);
-        CFArrayRef runs = CTLineGetGlyphRuns(line);
-
-        for (CFIndex j = 0; j < CFArrayGetCount(runs); j++) {
-            CTRunRef run = CFArrayGetValueAtIndex(runs, j);
-            CTFontRef font = CFDictionaryGetValue(CTRunGetAttributes(run),
-                                                  kCTFontAttributeName);
-            CFIndex glyph_count = CTRunGetGlyphCount(run);
-            if (glyph_count == 0) {
-                continue;
-            }
-            CGGlyph glyphs[glyph_count];
-            CGPoint positions[glyph_count];
-            CTRunGetGlyphs(run, CFRangeMake(0, 0), glyphs);
-            CTRunGetPositions(run, CFRangeMake(0, 0), positions);
-
-            for (CFIndex k = 0; k < glyph_count; k++) {
-                CGPathRef glyph_path =
-                    CTFontCreatePathForGlyph(font, glyphs[k], NULL);
-                if (!glyph_path) {
-                    continue;
-                }
-                // Line origins are relative to the frame's origin, and glyph
-                // positions are relative to the line origin
-                CGAffineTransform t = CGAffineTransformMakeTranslation(
-                    frame_origin.x + origins[i].x + positions[k].x,
-                    frame_origin.y + origins[i].y + positions[k].y);
-                CGPathAddPath(path, &t, glyph_path);
-                CGPathRelease(glyph_path);
-            }
-        }
-    }
-    return path;
-}
-
 // The screen that shows the OSD (see lucidosd_set_monitor). The primary
 // screen is the first one, with the menu bar. Main thread only.
 static NSScreen *choose_screen(int monitor)
@@ -233,16 +186,15 @@ static NSScreen *choose_screen(int monitor)
     text_size.width = ceil(text_size.width);
     text_size.height = MAX(ceil(text_size.height), line_height);
 
-    CGFloat pad = LUCIDOSD_PADDING;
-    CGFloat win_w = text_size.width + pad * 2;
+    int pad = LUCIDOSD_PADDING;
+    struct lucidosd_rect bar_rect;
+    CGFloat content_w =
+        self.bar >= 0
+            ? lucidosd_bar_place((int)text_size.width, (int)text_size.height,
+                                 (int)line_height, pad, &bar_rect)
+            : text_size.width;
+    CGFloat win_w = content_w + pad * 2;
     CGFloat win_h = text_size.height + pad * 2;
-
-    CGRect text_rect =
-        CGRectMake(pad, pad, text_size.width, text_size.height);
-    CGPathRef frame_path = CGPathCreateWithRect(text_rect, NULL);
-    CTFrameRef frame = CTFramesetterCreateFrame(
-        framesetter, CFRangeMake(0, 0), frame_path, NULL);
-    CGPathRef glyph_path = create_glyph_path(frame, text_rect.origin);
 
     // Place the window on the chosen screen, avoiding the menu bar and Dock.
     // lucidosd_place works top-down, while Cocoa's y axis points up.
@@ -258,6 +210,34 @@ static NSScreen *choose_screen(int monitor)
         area.origin.x + x, area.origin.y + area.size.height - y_down - win_h,
         win_w, win_h);
 
+    // Draw the text and bar into an alpha-only bitmap at the screen's
+    // scale: it masks the text layer. (Colour emoji, which have no outlines,
+    // become solid shapes in the text colour.)
+    CGFloat scale = screen ? screen.backingScaleFactor : 1;
+    CGContextRef ctx = CGBitmapContextCreate(
+        NULL, (size_t)ceil(win_w * scale), (size_t)ceil(win_h * scale), 8, 0,
+        NULL, (CGBitmapInfo)kCGImageAlphaOnly);
+    CGContextScaleCTM(ctx, scale, scale);
+    CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
+    CGPathRef frame_path = CGPathCreateWithRect(
+        CGRectMake(pad, pad, text_size.width, text_size.height), NULL);
+    CTFrameRef frame = CTFramesetterCreateFrame(
+        framesetter, CFRangeMake(0, 0), frame_path, NULL);
+    CTFrameDraw(frame, ctx);
+    struct lucidosd_rect rects[5];
+    int count =
+        self.bar >= 0 ? lucidosd_bar_rects(self.bar, bar_rect, rects) : 0;
+    for (int i = 0; i < count; i++) {
+        CGContextFillRect(ctx, CGRectMake(rects[i].x,
+                                          win_h - rects[i].y - rects[i].h,
+                                          rects[i].w, rects[i].h));
+    }
+    CGImageRef image = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    CFRelease(frame);
+    CGPathRelease(frame_path);
+    CFRelease(framesetter);
+
     [self.window setFrame:win_rect display:NO];
     self.window.contentView.frame = NSMakeRect(0, 0, win_w, win_h);
 
@@ -265,8 +245,9 @@ static NSScreen *choose_screen(int monitor)
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.textLayer.frame = CGRectMake(0, 0, win_w, win_h);
-    CAShapeLayer *mask = [CAShapeLayer layer];
-    mask.path = glyph_path;
+    CALayer *mask = [CALayer layer];
+    mask.frame = self.textLayer.bounds;
+    mask.contents = (__bridge id)image;
     self.textLayer.mask = mask;
     self.textLayer.hidden = NO;
     [CATransaction commit];
@@ -275,16 +256,13 @@ static NSScreen *choose_screen(int monitor)
 
     [self.window display];
     [self.window orderFrontRegardless];
-
-    CGPathRelease(glyph_path);
-    CFRelease(frame);
-    CGPathRelease(frame_path);
-    CFRelease(framesetter);
+    CGImageRelease(image);
 }
 
 // Shows new text, removing it after duration_ms (if above 0). Main thread
 // only.
 - (void)showText:(NSString *)text
+             bar:(double)bar
         position:(lucidosd_position_t)pos
         duration:(int)duration_ms
 {
@@ -294,6 +272,7 @@ static NSScreen *choose_screen(int monitor)
     os_unfair_lock_unlock(&_lock);
 
     self.text = text;
+    self.bar = bar;
     self.pos = pos;
     [self render];
 
@@ -511,17 +490,34 @@ int lucidosd_destroy(lucidosd_t *handle)
     return 0;
 }
 
+// Shows message, and a bar after it unless bar is LUCIDOSD_NO_BAR
+static int show_new(lucidosd_t *handle, const char *message, double bar,
+                    lucidosd_position_t pos, int duration_ms)
+{
+    NSString *text = [NSString stringWithUTF8String:message];
+    return update_on_main_thread(handle, text ? 0 : -3, // -3: invalid UTF-8
+                                 ^(LucidOSDController *osd) {
+                                   [osd showText:text
+                                             bar:bar
+                                        position:pos
+                                        duration:duration_ms];
+                                 });
+}
+
 int lucidosd_text(lucidosd_t *handle, const char *message,
                   lucidosd_position_t pos, int duration_ms)
 {
     int ret = lucidosd_check(handle, !message);
-    NSString *text = ret ? nil : [NSString stringWithUTF8String:message];
-    if (!ret && !text) {
-        ret = -3; // Not valid UTF-8
-    }
-    return update_on_main_thread(handle, ret, ^(LucidOSDController *osd) {
-      [osd showText:text position:pos duration:duration_ms];
-    });
+    return ret ? ret
+               : show_new(handle, message, LUCIDOSD_NO_BAR, pos, duration_ms);
+}
+
+int lucidosd_bar(lucidosd_t *handle, const char *label, double value,
+                 lucidosd_position_t pos, int duration_ms)
+{
+    return handle ? show_new(handle, label ? label : "",
+                             lucidosd_bar_value(value), pos, duration_ms)
+                  : -1;
 }
 
 int lucidosd_set_color(lucidosd_t *handle, uint32_t color)

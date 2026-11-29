@@ -92,9 +92,10 @@ int main(void)
     lucidosd_text(osd, "Volume 75%", OSD_TOP_CENTER, 2000);
     sleep(3);
 
-    // Show the text until the next change, in green
+    // Show a green bar, 80% full, with a speaker symbol as its label, until
+    // the next change
     lucidosd_set_color(osd, 0x00FF00FF);
-    lucidosd_text(osd, "Volume 80%", OSD_TOP_CENTER, 0);
+    lucidosd_bar(osd, "\xF0\x9F\x94\x8A", 0.8, OSD_TOP_CENTER, 0);
     sleep(3);
 
     lucidosd_destroy(osd);
@@ -102,9 +103,11 @@ int main(void)
 }
 ```
 
-The text shows immediately, without an event loop. Each OSD shows one text;
-create more OSDs to show more texts at the same time. `lucidosd.h` describes
-all the functions, the return values and the thread rules.
+The text shows immediately, without an event loop. Each OSD shows one text
+or bar; create more OSDs to show more at the same time. Text is UTF-8, and
+symbols such as ♪ and 🔊 show in the text colour if an installed font has
+them. `lucidosd.h` describes all the functions, the return values and the
+thread rules.
 
 ## Files
 

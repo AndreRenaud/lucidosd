@@ -40,6 +40,10 @@
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
 
+#ifndef FC_COLOR // fontconfig before 2.13.91, which ignores it
+#define FC_COLOR "color"
+#endif
+
 struct buffer {
     struct wl_buffer *wl;
     void *data;
@@ -75,8 +79,10 @@ struct lucidosd_impl {
 
     FT_Library ft;
     FT_Face face;
+    FT_Face fallbacks[8]; // For characters that face doesn't have
+    int fallback_count;
     double font_size; // Logical pixels
-    int face_scale;   // Scale the face is currently sized for
+    int face_scale;   // Scale the faces are currently sized for
 
     uint32_t red, green, blue, alpha;
 };
@@ -386,17 +392,26 @@ static struct buffer *create_buffer(struct lucidosd_impl *osd, int width,
 
 // --- Text ------------------------------------------------------------------
 
+// Opens the font_name font, falling back to any monospace font (to match
+// the other backends). Without font_name, opens a monochrome font that has
+// ch instead.
 static int open_face(struct lucidosd_impl *osd, const char *font_name,
-                     FT_Face *face)
+                     FcChar32 ch, FT_Face *face)
 {
-    // Ask for the requested family first, falling back to any monospace
-    // font (to match the other backends)
     FcPattern *pattern = FcPatternCreate();
     if (!pattern) {
         return 0;
     }
-    FcPatternAddString(pattern, FC_FAMILY, (const FcChar8 *)font_name);
-    FcPatternAddString(pattern, FC_FAMILY, (const FcChar8 *)"monospace");
+    if (font_name) {
+        FcPatternAddString(pattern, FC_FAMILY, (const FcChar8 *)font_name);
+        FcPatternAddString(pattern, FC_FAMILY, (const FcChar8 *)"monospace");
+    } else {
+        FcCharSet *set = FcCharSetCreate();
+        FcCharSetAddChar(set, ch);
+        FcPatternAddCharSet(pattern, FC_CHARSET, set);
+        FcCharSetDestroy(set);
+        FcPatternAddBool(pattern, FC_COLOR, FcFalse);
+    }
     FcConfigSubstitute(NULL, pattern, FcMatchPattern);
     FcDefaultSubstitute(pattern);
     FcResult result;
@@ -415,6 +430,46 @@ static int open_face(struct lucidosd_impl *osd, const char *font_name,
     }
     FcPatternDestroy(match);
     return ok;
+}
+
+static void size_face(struct lucidosd_impl *osd, FT_Face face)
+{
+    FT_Set_Pixel_Sizes(face, 0,
+                       (FT_UInt)(osd->font_size * osd->face_scale + 0.5));
+}
+
+static void close_fallbacks(struct lucidosd_impl *osd)
+{
+    while (osd->fallback_count > 0) {
+        FT_Done_Face(osd->fallbacks[--osd->fallback_count]);
+    }
+}
+
+// The face to draw ch with, and its glyph index: the OSD's face, or a
+// fallback face that has ch, or (if no font has it) the OSD's face, which
+// draws a box. Colour (bitmap-only) emoji fonts can't be scaled, so they
+// aren't used.
+static FT_Face face_for(struct lucidosd_impl *osd, FcChar32 ch,
+                        FT_UInt *index)
+{
+    if ((*index = FT_Get_Char_Index(osd->face, ch))) {
+        return osd->face;
+    }
+    for (int i = 0; i < osd->fallback_count; i++) {
+        if ((*index = FT_Get_Char_Index(osd->fallbacks[i], ch))) {
+            return osd->fallbacks[i];
+        }
+    }
+    FT_Face face;
+    if (osd->fallback_count < 8 && open_face(osd, NULL, ch, &face)) {
+        if (FT_IS_SCALABLE(face) && (*index = FT_Get_Char_Index(face, ch))) {
+            size_face(osd, face);
+            return osd->fallbacks[osd->fallback_count++] = face;
+        }
+        FT_Done_Face(face);
+    }
+    *index = 0;
+    return osd->face;
 }
 
 // Composites one glyph's coverage into pixels (premultiplied ARGB, width x
@@ -465,16 +520,17 @@ static int draw_lines(struct lucidosd_impl *osd, const char *message,
             }
             line += used;
             len -= used;
-            FT_UInt index = FT_Get_Char_Index(osd->face, ch);
-            if (FT_Load_Glyph(osd->face, index,
+            FT_UInt index;
+            FT_Face face = face_for(osd, ch, &index);
+            if (FT_Load_Glyph(face, index,
                               pixels ? FT_LOAD_RENDER : FT_LOAD_DEFAULT)) {
                 continue;
             }
             if (pixels) {
-                draw_glyph(osd, osd->face->glyph, pixels, width, height,
+                draw_glyph(osd, face->glyph, pixels, width, height,
                            pad + pen_x, baseline);
             }
-            pen_x += (int)(osd->face->glyph->advance.x >> 6);
+            pen_x += (int)(face->glyph->advance.x >> 6);
         }
         text_w = pen_x > text_w ? pen_x : text_w;
         baseline += line_height;
@@ -483,7 +539,7 @@ static int draw_lines(struct lucidosd_impl *osd, const char *message,
     return text_w;
 }
 
-static int show(struct lucidosd_impl *osd, const char *message,
+static int show(struct lucidosd_impl *osd, const char *message, double bar,
                 lucidosd_position_t pos, int offset_x, int offset_y,
                 int monitor)
 {
@@ -503,18 +559,26 @@ static int show(struct lucidosd_impl *osd, const char *message,
 
     int scale = output ? output->scale : max_scale(osd);
     if (scale != osd->face_scale) {
-        FT_Set_Pixel_Sizes(osd->face, 0,
-                           (FT_UInt)(osd->font_size * scale + 0.5));
         osd->face_scale = scale;
+        size_face(osd, osd->face);
+        for (int i = 0; i < osd->fallback_count; i++) {
+            size_face(osd, osd->fallbacks[i]);
+        }
     }
     FT_Size_Metrics *metrics = &osd->face->size->metrics;
     int line_height = (int)((metrics->ascender - metrics->descender) >> 6);
     int pad = LUCIDOSD_PADDING * scale, lines;
     int text_w = draw_lines(osd, message, NULL, 0, 0, pad, &lines);
+    int text_h = lines * line_height;
+    struct lucidosd_rect bar_rect;
+    if (bar >= 0) {
+        text_w =
+            lucidosd_bar_place(text_w, text_h, line_height, pad, &bar_rect);
+    }
 
     // Surface size in logical pixels; the buffer must be a whole multiple
     int width = (text_w + pad * 2 + scale - 1) / scale;
-    int height = (lines * line_height + pad * 2 + scale - 1) / scale;
+    int height = (text_h + pad * 2 + scale - 1) / scale;
     int buf_w = width * scale, buf_h = height * scale;
 
     struct buffer *buf = create_buffer(osd, buf_w, buf_h);
@@ -523,6 +587,18 @@ static int show(struct lucidosd_impl *osd, const char *message,
     }
     memset(buf->data, 0, buf->size); // Fully transparent
     draw_lines(osd, message, buf->data, buf_w, buf_h, pad, &lines);
+    struct lucidosd_rect rects[5];
+    int count = bar >= 0 ? lucidosd_bar_rects(bar, bar_rect, rects) : 0;
+    uint32_t a = osd->alpha, *pixels = buf->data;
+    uint32_t pixel = a << 24 | (osd->red * a / 255) << 16 |
+                     (osd->green * a / 255) << 8 | osd->blue * a / 255;
+    for (int i = 0; i < count; i++) {
+        for (int y = rects[i].y; y < rects[i].y + rects[i].h; y++) {
+            for (int x = rects[i].x; x < rects[i].x + rects[i].w; x++) {
+                pixels[y * buf_w + x] = pixel;
+            }
+        }
+    }
 
     if (!osd->surface && !create_surface(osd, output)) {
         destroy_surface(osd);
@@ -588,12 +664,13 @@ static int set_font(struct lucidosd_impl *osd, const char *font_name,
                     double font_size)
 {
     FT_Face face;
-    if (!open_face(osd, font_name, &face)) {
+    if (!open_face(osd, font_name, 0, &face)) {
         return -4;
     }
     if (osd->face) {
         FT_Done_Face(osd->face);
     }
+    close_fallbacks(osd); // Sized for the old font
     osd->face = face;
     osd->font_size = font_size;
     osd->face_scale = 0; // Sized on the next show
@@ -636,6 +713,7 @@ static void destroy(struct lucidosd_impl *osd)
         wl_display_flush(osd->display);
         wl_display_disconnect(osd->display);
     }
+    close_fallbacks(osd);
     if (osd->face) {
         FT_Done_Face(osd->face);
     }

@@ -19,10 +19,11 @@ $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 
 # Keep these in sync with scripts/screenshots.sh
-$Text = "Volume: 75%"
+$Text = [char]::ConvertFromUtf32(0x1F50A) # Speaker symbol
 $Color = "00FF00FF"
 $Font = "Monaco"
-$Size = 48
+$Size = 36
+$Bar = "bar=0.75"
 $CropWidth = 520
 $CropHeight = 220
 
@@ -35,7 +36,7 @@ New-Item -ItemType Directory -Force -Path (Split-Path $Dest) | Out-Null
 # stdin before exiting
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = (Resolve-Path $Exe).Path
-$psi.Arguments = "`"$Text`" $Color $Font $Size BOTTOM_CENTER"
+$psi.Arguments = "`"$Text`" $Color $Font $Size BOTTOM_CENTER $Bar"
 $psi.UseShellExecute = $false
 $psi.RedirectStandardInput = $true
 $psi.RedirectStandardOutput = $true

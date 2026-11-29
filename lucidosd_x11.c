@@ -33,6 +33,10 @@
 #include <X11/extensions/shape.h>
 
 #include "lucidosd_internal.h"
+
+#ifndef FC_COLOR // fontconfig before 2.13.91, which ignores it
+#define FC_COLOR "color"
+#endif
 #include "lucidosd_linux.h"
 
 struct lucidosd_impl {
@@ -40,6 +44,9 @@ struct lucidosd_impl {
     int screen;
     Window win;
     XftFont *font;
+    XftFont *fallbacks[8]; // For characters that font doesn't have
+    int fallback_count;
+    double pixel_size;
     int mapped;
     double scale; // HiDPI scale factor (Xft.dpi / 96)
     int padding;  // LUCIDOSD_PADDING, scaled
@@ -228,9 +235,17 @@ static XftFont *open_font(Display *dpy, int screen, const char *font_name,
                        antialias ? True : False, NULL);
 }
 
+static void close_fallbacks(struct lucidosd_impl *osd)
+{
+    while (osd->fallback_count > 0) {
+        XftFontClose(osd->dpy, osd->fallbacks[--osd->fallback_count]);
+    }
+}
+
 static void destroy(struct lucidosd_impl *osd)
 {
     if (osd->dpy) {
+        close_fallbacks(osd);
         if (osd->font) {
             XftFontClose(osd->dpy, osd->font);
         }
@@ -313,8 +328,51 @@ static int set_font(struct lucidosd_impl *osd, const char *font_name,
     if (osd->font) {
         XftFontClose(osd->dpy, osd->font);
     }
+    close_fallbacks(osd); // Sized for the old font
     osd->font = font;
+    osd->pixel_size = font_size * osd->scale;
     return 0;
+}
+
+// Opens a font of the OSD's size that has ch: monochrome if possible (so
+// that it is drawn in the text colour), or else in colour (emoji)
+static XftFont *open_fallback(struct lucidosd_impl *osd, FcChar32 ch)
+{
+    XftFont *font = NULL;
+    FcCharSet *set = FcCharSetCreate();
+    FcCharSetAddChar(set, ch);
+    for (int color = 0; color < 2 && !font; color++) {
+        font = XftFontOpen(osd->dpy, osd->screen, FC_CHARSET, FcTypeCharSet,
+                           set, FC_COLOR, FcTypeBool, color, XFT_PIXEL_SIZE,
+                           XftTypeDouble, osd->pixel_size, XFT_ANTIALIAS,
+                           XftTypeBool, osd->argb ? True : False, NULL);
+        if (font && !XftCharExists(osd->dpy, font, ch)) {
+            XftFontClose(osd->dpy, font);
+            font = NULL;
+        }
+    }
+    FcCharSetDestroy(set);
+    return font;
+}
+
+// The font to draw ch with: the OSD's font, or a fallback font that has ch,
+// or (if no font has it) the OSD's font, which draws a box
+static XftFont *font_for(struct lucidosd_impl *osd, FcChar32 ch)
+{
+    if (XftCharExists(osd->dpy, osd->font, ch)) {
+        return osd->font;
+    }
+    for (int i = 0; i < osd->fallback_count; i++) {
+        if (XftCharExists(osd->dpy, osd->fallbacks[i], ch)) {
+            return osd->fallbacks[i];
+        }
+    }
+    XftFont *font = osd->fallback_count < 8 ? open_fallback(osd, ch) : NULL;
+    if (!font) {
+        return osd->font;
+    }
+    osd->fallbacks[osd->fallback_count++] = font;
+    return font;
 }
 
 static int create(struct lucidosd_impl **result, uint32_t color,
@@ -405,64 +463,73 @@ static int draw_lines(struct lucidosd_impl *osd, XftDraw *draw,
     XftFont *font = osd->font;
     int width = 0, y = osd->padding + font->ascent;
     for (const char *line = message, *next; line; line = next) {
-        int len = lucidosd_line(line, &next);
-        XGlyphInfo extents;
-        XftTextExtentsUtf8(osd->dpy, font, (const FcChar8 *)line, len,
-                           &extents);
-        width = MAX(width, extents.xOff);
-        if (draw) {
-            XftDrawStringUtf8(draw, color, font, osd->padding, y,
-                              (const FcChar8 *)line, len);
+        int len = lucidosd_line(line, &next), x = osd->padding;
+        FcChar32 ch;
+        for (int used; len > 0; line += used, len -= used) {
+            used = FcUtf8ToUcs4((const FcChar8 *)line, &ch, len);
+            if (used <= 0) {
+                break;
+            }
+            XftFont *glyph_font = font_for(osd, ch);
+            FT_UInt glyph = XftCharIndex(osd->dpy, glyph_font, ch);
+            XGlyphInfo extents;
+            XftGlyphExtents(osd->dpy, glyph_font, &glyph, 1, &extents);
+            if (draw) {
+                XftDrawGlyphs(draw, color, glyph_font, x, y, &glyph, 1);
+            }
+            x += extents.xOff;
         }
+        width = MAX(width, x - osd->padding);
         y += font->ascent + font->descent;
     }
     *height = y - font->ascent - osd->padding;
     return width;
 }
 
-static int show(struct lucidosd_impl *osd, const char *message,
+static int show(struct lucidosd_impl *osd, const char *message, double bar,
                 lucidosd_position_t pos, int offset_x, int offset_y,
                 int monitor)
 {
     Display *dpy = osd->dpy;
-    int text_h, text_w = draw_lines(osd, NULL, NULL, message, &text_h);
     int pad = osd->padding;
+    int text_h, text_w = draw_lines(osd, NULL, NULL, message, &text_h);
+    struct lucidosd_rect bar_rect;
+    if (bar >= 0) {
+        text_w = lucidosd_bar_place(text_w, text_h,
+                                    osd->font->ascent + osd->font->descent,
+                                    pad, &bar_rect);
+    }
     int win_w = text_w + pad * 2;
     int win_h = text_h + pad * 2;
 
-    if (osd->argb) {
-        // Render antialiased text with alpha into a transparent pixmap and
-        // make it the window background
-        Pixmap pixmap = XCreatePixmap(dpy, osd->win, win_w, win_h, 32);
-        XftDraw *draw =
-            XftDrawCreate(dpy, pixmap, osd->visual, osd->colormap);
-        if (draw) {
-            XRenderColor clear = {0, 0, 0, 0};
-            XRenderFillRectangle(dpy, PictOpSrc, XftDrawPicture(draw), &clear,
-                                 0, 0, win_w, win_h);
-            draw_lines(osd, draw, &osd->text_color, message, &text_h);
-            XftDrawDestroy(draw);
+    // Translucent: antialiased text with alpha in a 32-bit pixmap, which
+    // becomes the window background. Shaped: the text in a 1-bit mask,
+    // which becomes the window shape.
+    Pixmap pixmap =
+        XCreatePixmap(dpy, osd->win, win_w, win_h, osd->argb ? 32 : 1);
+    XftDraw *draw =
+        osd->argb ? XftDrawCreate(dpy, pixmap, osd->visual, osd->colormap)
+                  : XftDrawCreateBitmap(dpy, pixmap);
+    XftColor on = {1, {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF}}, off = {0, {0}};
+    XftColor *color = osd->argb ? &osd->text_color : &on;
+    if (draw) {
+        XftDrawRect(draw, &off, 0, 0, win_w, win_h);
+        draw_lines(osd, draw, color, message, &text_h);
+        struct lucidosd_rect rects[5];
+        int count = bar >= 0 ? lucidosd_bar_rects(bar, bar_rect, rects) : 0;
+        for (int i = 0; i < count; i++) {
+            XftDrawRect(draw, color, rects[i].x, rects[i].y, rects[i].w,
+                        rects[i].h);
         }
-        XSetWindowBackgroundPixmap(dpy, osd->win, pixmap);
-        XFreePixmap(dpy, pixmap);
-    } else {
-        // Render the text into a 1-bit mask and use it as the window shape
-        Pixmap mask = XCreatePixmap(dpy, osd->win, win_w, win_h, 1);
-        GC gc = XCreateGC(dpy, mask, 0, NULL);
-        XSetForeground(dpy, gc, 0);
-        XFillRectangle(dpy, mask, gc, 0, 0, win_w, win_h);
-        XFreeGC(dpy, gc);
-
-        XftDraw *draw = XftDrawCreateBitmap(dpy, mask);
-        if (draw) {
-            XftColor on = {1, {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF}};
-            draw_lines(osd, draw, &on, message, &text_h);
-            XftDrawDestroy(draw);
-        }
-
-        XShapeCombineMask(dpy, osd->win, ShapeBounding, 0, 0, mask, ShapeSet);
-        XFreePixmap(dpy, mask);
+        XftDrawDestroy(draw);
     }
+    if (osd->argb) {
+        XSetWindowBackgroundPixmap(dpy, osd->win, pixmap);
+    } else {
+        XShapeCombineMask(dpy, osd->win, ShapeBounding, 0, 0, pixmap,
+                          ShapeSet);
+    }
+    XFreePixmap(dpy, pixmap);
 
     // Position the window within the chosen monitor's work area
     struct lucidosd_rect area = get_work_area(dpy, osd->screen, monitor);

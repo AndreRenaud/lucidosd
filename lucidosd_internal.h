@@ -53,6 +53,47 @@ static inline void lucidosd_place(lucidosd_position_t pos,
     *y = lucidosd_align(row, area.y, area.h, win_h, margin_y);
 }
 
+// The value for "no bar" (lucidosd_text) in the backends; bars are 0 to 1
+#define LUCIDOSD_NO_BAR (-1.0)
+
+// Clamps a bar value to 0..1 (NaN is 0)
+static inline double lucidosd_bar_value(double value)
+{
+    return value > 0 ? (value < 1 ? value : 1) : 0;
+}
+
+// Places a bar after a label of text_w x text_h, whose top-left corner is at
+// (pad, pad) and whose lines are line_h high. Sets *bar to the bar's bounds
+// and returns the width of the label and bar together.
+static inline int lucidosd_bar_place(int text_w, int text_h, int line_h,
+                                     int pad, struct lucidosd_rect *bar)
+{
+    int gap = text_w ? line_h / 2 : 0;
+    bar->w = line_h * 8;
+    bar->h = line_h / 2 > 4 ? line_h / 2 : 4;
+    bar->x = pad + text_w + gap;
+    bar->y = pad + (text_h - bar->h) / 2;
+    return text_w + gap + bar->w;
+}
+
+// The rectangles that make a bar (value 0 to 1) with these bounds: four for
+// the outline, then the filled part, with a gap between them. None overlap.
+// Returns the number of rectangles (4 or 5).
+static inline int lucidosd_bar_rects(double value, struct lucidosd_rect bar,
+                                     struct lucidosd_rect rects[5])
+{
+    int b = bar.h / 8 > 1 ? bar.h / 8 : 1; // Line width
+    rects[0] = (struct lucidosd_rect){bar.x, bar.y, bar.w, b};
+    rects[1] = (struct lucidosd_rect){bar.x, bar.y + bar.h - b, bar.w, b};
+    rects[2] = (struct lucidosd_rect){bar.x, bar.y + b, b, bar.h - 2 * b};
+    rects[3] = (struct lucidosd_rect){bar.x + bar.w - b, bar.y + b, b,
+                                      bar.h - 2 * b};
+    rects[4] = (struct lucidosd_rect){bar.x + 2 * b, bar.y + 2 * b,
+                                      (int)((bar.w - 4 * b) * value + 0.5),
+                                      bar.h - 4 * b};
+    return rects[4].w > 0 && rects[4].h > 0 ? 5 : 4;
+}
+
 // Returns the length of the first line of text, and sets *next to the line
 // after it, or NULL if there are no more lines. Use as:
 //   for (const char *line = text, *next; line; line = next) {

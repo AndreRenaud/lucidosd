@@ -3,6 +3,7 @@
 // required (e.g. Xvfb on Linux).
 
 #include "lucidosd.h"
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 
@@ -49,6 +50,7 @@ static void test_null_handle(void)
     CHECK_EQ(lucidosd_set_offset(NULL, 10, 10), -1);
     CHECK_EQ(lucidosd_set_monitor(NULL, 0), -1);
     CHECK_EQ(lucidosd_monitor_count(NULL), -1);
+    CHECK_EQ(lucidosd_bar(NULL, "Volume", 0.5, OSD_TOP_CENTER, 0), -1);
     CHECK_EQ(lucidosd_destroy(NULL), -1);
 }
 
@@ -129,6 +131,33 @@ static void test_monitor(void)
     CHECK_EQ(lucidosd_set_monitor(osd, LUCIDOSD_MONITOR_PRIMARY), 0);
 
     CHECK_EQ(lucidosd_set_monitor(osd, LUCIDOSD_MONITOR_POINTER - 1), -2);
+    CHECK_EQ(lucidosd_destroy(osd), 0);
+}
+
+static void test_bar(void)
+{
+    lucidosd_t *osd = NULL;
+    CHECK_EQ(lucidosd_create(&osd, k_color, "Monaco", 32.0), 0);
+
+    CHECK_EQ(lucidosd_bar(osd, "Volume", 0.5, OSD_BOTTOM_CENTER, 0), 0);
+    CHECK_EQ(lucidosd_bar(osd, NULL, 0.0, OSD_BOTTOM_CENTER, 0), 0);
+    CHECK_EQ(lucidosd_bar(osd, "", 1.0, OSD_BOTTOM_CENTER, 0), 0);
+    CHECK_EQ(lucidosd_bar(osd, "Two\nlines", 0.7, OSD_MIDDLE_LEFT, 0), 0);
+    // Values out of range are clamped
+    CHECK_EQ(lucidosd_bar(osd, "Over", 7.5, OSD_BOTTOM_CENTER, 0), 0);
+    CHECK_EQ(lucidosd_bar(osd, "Under", -1.0, OSD_BOTTOM_CENTER, 0), 0);
+    CHECK_EQ(lucidosd_bar(osd, "NaN", NAN, OSD_BOTTOM_CENTER, 0), 0);
+    CHECK_EQ(lucidosd_bar(osd, "\xff\xfe invalid", 0.5, OSD_TOP_LEFT, 0), -3);
+
+    // The bar is drawn again after a change
+    CHECK_EQ(lucidosd_set_color(osd, 0xFF0000FF), 0);
+    CHECK_EQ(lucidosd_set_font(osd, "Monaco", 20.0), 0);
+    CHECK_EQ(lucidosd_set_offset(osd, 10, 10), 0);
+
+    // With a timeout, then text again
+    CHECK_EQ(lucidosd_bar(osd, "Short", 0.3, OSD_TOP_LEFT, 100), 0);
+    sleep_ms(300);
+    CHECK_EQ(lucidosd_text(osd, "Text again", OSD_TOP_LEFT, 0), 0);
     CHECK_EQ(lucidosd_destroy(osd), 0);
 }
 
@@ -250,6 +279,7 @@ int main(void)
     test_text();
     test_appearance();
     test_monitor();
+    test_bar();
     test_timeout();
     test_multiple();
     test_threads();

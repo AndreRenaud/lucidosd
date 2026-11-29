@@ -49,8 +49,9 @@ struct lucidosd {
     int offset_x, offset_y;
     int monitor; // See lucidosd_set_monitor()
 
-    // The text on the screen, so it can be drawn again after a change
+    // The text (and bar) on the screen, to draw again after a change
     wchar_t *text;
+    double bar;
     lucidosd_position_t pos;
     int visible;
 };
@@ -205,6 +206,7 @@ static int update_font(struct lucidosd *osd, UINT dpi)
 
 struct text_request {
     const wchar_t *text;
+    double bar; // LUCIDOSD_NO_BAR, or 0 to 1
     lucidosd_position_t pos;
     int duration_ms;
 };
@@ -256,7 +258,7 @@ static wchar_t *utf8_to_wide(const char *str)
 }
 
 // Render text into the layered window. Runs on the OSD thread.
-static int render_text(struct lucidosd *osd, const wchar_t *text,
+static int render_text(struct lucidosd *osd, const wchar_t *text, double bar,
                        lucidosd_position_t pos)
 {
     const UINT dt_flags = DT_LEFT | DT_TOP | DT_NOPREFIX | DT_EXPANDTABS;
@@ -279,14 +281,18 @@ static int render_text(struct lucidosd *osd, const wchar_t *text,
     // Measure the (possibly multi-line) text
     RECT text_rect = {0, 0, 0, 0};
     DrawTextW(mem_dc, text, -1, &text_rect, dt_flags | DT_CALCRECT);
+    TEXTMETRICW tm;
+    GetTextMetricsW(mem_dc, &tm);
     if (text_rect.bottom <= 0) {
-        // Empty strings still occupy one line
-        TEXTMETRICW tm;
-        GetTextMetricsW(mem_dc, &tm);
-        text_rect.bottom = tm.tmHeight;
+        text_rect.bottom = tm.tmHeight; // Empty strings still occupy one line
     }
+    struct lucidosd_rect bar_rect;
+    int content_w =
+        bar >= 0 ? lucidosd_bar_place(text_rect.right, text_rect.bottom,
+                                      tm.tmHeight, pad, &bar_rect)
+                 : text_rect.right;
 
-    int win_w = text_rect.right + pad * 2;
+    int win_w = content_w + pad * 2;
     int win_h = text_rect.bottom + pad * 2;
 
     // 32-bit, top-down
@@ -308,12 +314,18 @@ static int render_text(struct lucidosd *osd, const wchar_t *text,
     RECT draw_rect = {pad, pad, pad + text_rect.right,
                       pad + text_rect.bottom};
     DrawTextW(mem_dc, text, -1, &draw_rect, dt_flags);
+    struct lucidosd_rect rects[5];
+    int count = bar >= 0 ? lucidosd_bar_rects(bar, bar_rect, rects) : 0;
+    for (int i = 0; i < count; i++) {
+        RECT r = {rects[i].x, rects[i].y, rects[i].x + rects[i].w,
+                  rects[i].y + rects[i].h};
+        FillRect(mem_dc, &r, (HBRUSH)GetStockObject(WHITE_BRUSH));
+    }
     GdiFlush();
 
     // Convert coverage into premultiplied BGRA in the requested colour
     uint32_t *px = bits;
-    size_t count = (size_t)win_w * win_h;
-    for (size_t i = 0; i < count; i++) {
+    for (size_t i = 0; i < (size_t)win_w * win_h; i++) {
         uint32_t p = px[i];
         uint32_t r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
         uint32_t cov = r > g ? (r > b ? r : b) : (g > b ? g : b);
@@ -359,7 +371,7 @@ out:
 // Draws the text again after a change, if it is on the screen
 static int redraw(struct lucidosd *osd)
 {
-    return osd->visible ? render_text(osd, osd->text, osd->pos) : 0;
+    return osd->visible ? render_text(osd, osd->text, osd->bar, osd->pos) : 0;
 }
 
 static LRESULT CALLBACK osd_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
@@ -375,13 +387,14 @@ static LRESULT CALLBACK osd_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
         if (!copy) {
             return -4;
         }
-        int ret = render_text(osd, copy, req->pos);
+        int ret = render_text(osd, copy, req->bar, req->pos);
         if (ret != 0) {
             free(copy);
             return ret;
         }
         free(osd->text);
         osd->text = copy;
+        osd->bar = req->bar;
         osd->pos = req->pos;
         osd->visible = 1;
         if (req->duration_ms > 0) {
@@ -548,23 +561,35 @@ int lucidosd_create(lucidosd_t **result, uint32_t color,
     return 0;
 }
 
-int lucidosd_text(lucidosd_t *osd, const char *message,
-                  lucidosd_position_t pos, int duration_ms)
+// Shows message, and a bar after it unless bar is LUCIDOSD_NO_BAR
+static int show_new(lucidosd_t *osd, const char *message, double bar,
+                    lucidosd_position_t pos, int duration_ms)
 {
-    int ret = lucidosd_check(osd, !message);
-    if (ret) {
-        return ret;
-    }
     wchar_t *wide = utf8_to_wide(message);
     if (!wide) {
         return -3; // Not valid UTF-8
     }
-
     // SendMessage blocks until the OSD thread has rendered the text
-    struct text_request req = {wide, pos, duration_ms};
-    ret = (int)SendMessageW(osd->hwnd, WM_LUCIDOSD_TEXT, 0, (LPARAM)&req);
+    struct text_request req = {wide, bar, pos, duration_ms};
+    int ret = (int)SendMessageW(osd->hwnd, WM_LUCIDOSD_TEXT, 0, (LPARAM)&req);
     free(wide);
     return ret;
+}
+
+int lucidosd_text(lucidosd_t *osd, const char *message,
+                  lucidosd_position_t pos, int duration_ms)
+{
+    int ret = lucidosd_check(osd, !message);
+    return ret ? ret
+               : show_new(osd, message, LUCIDOSD_NO_BAR, pos, duration_ms);
+}
+
+int lucidosd_bar(lucidosd_t *osd, const char *label, double value,
+                 lucidosd_position_t pos, int duration_ms)
+{
+    return osd ? show_new(osd, label ? label : "", lucidosd_bar_value(value),
+                          pos, duration_ms)
+               : -1;
 }
 
 int lucidosd_set_color(lucidosd_t *osd, uint32_t color)

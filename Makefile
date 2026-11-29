@@ -34,6 +34,7 @@ endif
 ifneq ($(filter Windows Windows_NT,$(OS)),)
 PLATFORM_SRC=lucidosd_win32.c
 LFLAGS=-static -pthread -lgdi32 -luser32
+TEST_LFLAGS=-lshell32 # osd_show: CommandLineToArgvW
 EXE=.exe
 # Use the archiver matching the (cross-)compiler, e.g. x86_64-w64-mingw32-ar
 AR=$(patsubst %gcc,%ar,$(CC))
@@ -65,7 +66,7 @@ example$(EXE): example.o $(LIB)
 	$(CC) -o $@ $^ $(LFLAGS)
 
 tests/%$(EXE): tests/%.o $(LIB)
-	$(CC) -o $@ $^ $(LFLAGS)
+	$(CC) -o $@ $^ $(LFLAGS) $(TEST_LFLAGS)
 
 %.o: %.m $(HEADERS)
 	$(CC) -fobjc-arc -c -o $@ $< $(CFLAGS)

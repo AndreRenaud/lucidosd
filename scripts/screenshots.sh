@@ -29,11 +29,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DEST=$ROOT/docs/screenshots
 
 # Keep these in sync with scripts/in-container/screenshot.sh and
-# scripts/windows/screenshot.ps1
-TEXT="Volume: 75%"
+# scripts/windows/screenshot.ps1: a bar, with a speaker symbol (U+1F50A) as
+# its label
+TEXT=$'\xF0\x9F\x94\x8A'
 COLOR=00FF00FF
 FONT=Monaco
-SIZE=48
+SIZE=36
+BAR=bar=0.75
 
 usage() {
     sed -n '2,24s/^# \{0,1\}//p' "$0" >&2
@@ -53,7 +55,7 @@ capture_macos_local() {
     local out=$out_dir/osd_show.log
     # osd_show holds the OSD until its stdin closes, i.e. until sleep exits
     (sleep 8) | "$ROOT/tests/osd_show" "$TEXT" "$COLOR" "$FONT" "$SIZE" \
-        BOTTOM_CENTER >"$out" 2>&1 &
+        BOTTOM_CENTER "$BAR" >"$out" 2>&1 &
     local pid=$!
 
     local i

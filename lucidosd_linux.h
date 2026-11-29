@@ -6,7 +6,9 @@
 // Backend functions are only called with valid arguments (a non-NULL
 // message that is valid UTF-8, a font size above zero) and never at the
 // same time as another backend call. Offsets are in logical pixels;
-// monitor is a value for lucidosd_set_monitor().
+// monitor is a value for lucidosd_set_monitor(). show() draws a bar after
+// the message (its label) if bar is 0 to 1, and only the message if bar is
+// LUCIDOSD_NO_BAR.
 #ifndef LUCIDOSD_LINUX_H
 #define LUCIDOSD_LINUX_H
 
@@ -19,7 +21,7 @@ struct lucidosd_backend {
     // (no display, or no layer-shell on Wayland)
     int (*create)(struct lucidosd_impl **osd, uint32_t color,
                   const char *font_name, double font_size);
-    int (*show)(struct lucidosd_impl *osd, const char *message,
+    int (*show)(struct lucidosd_impl *osd, const char *message, double bar,
                 lucidosd_position_t pos, int offset_x, int offset_y,
                 int monitor);
     void (*hide)(struct lucidosd_impl *osd);

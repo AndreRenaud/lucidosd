@@ -11,7 +11,7 @@ RUN apt-get update && \
         build-essential pkg-config \
         libx11-dev libxext-dev libxrandr-dev libxft-dev libxcomposite-dev \
         libwayland-dev wayland-protocols \
-        fonts-dejavu-core \
+        fonts-dejavu-core fonts-symbola \
         xvfb x11-apps x11-utils x11-xserver-utils picom imagemagick \
         sway swaybg grim python3-pil && \
     rm -rf /var/lib/apt/lists/*

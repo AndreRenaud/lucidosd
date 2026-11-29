@@ -29,8 +29,9 @@ struct lucidosd {
     const struct lucidosd_backend *backend;
     struct lucidosd_impl *impl;
 
-    // The text on the screen, so it can be drawn again after a change
+    // The text (and bar) on the screen, to draw again after a change
     char *text;
+    double bar;
     lucidosd_position_t pos;
     int visible;
     int offset_x, offset_y;
@@ -48,10 +49,10 @@ struct lucidosd {
 // Serialises all backend calls (with g_lock held from here on)
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static int show(struct lucidosd *osd, const char *message,
+static int show(struct lucidosd *osd, const char *message, double bar,
                 lucidosd_position_t pos)
 {
-    return osd->backend->show(osd->impl, message, pos, osd->offset_x,
+    return osd->backend->show(osd->impl, message, bar, pos, osd->offset_x,
                               osd->offset_y, osd->monitor);
 }
 
@@ -66,7 +67,7 @@ static void hide(struct lucidosd *osd)
 // Draws the text on the screen again after a change, if there is any
 static int redraw(struct lucidosd *osd)
 {
-    return osd->visible ? show(osd, osd->text, osd->pos) : 0;
+    return osd->visible ? show(osd, osd->text, osd->bar, osd->pos) : 0;
 }
 
 // After a change (ret 0): draws the text again. Unlocks g_lock.
@@ -228,13 +229,11 @@ int lucidosd_destroy(lucidosd_t *osd)
     return 0;
 }
 
-int lucidosd_text(lucidosd_t *osd, const char *message,
-                  lucidosd_position_t pos, int duration_ms)
+// Shows message, and a bar after it unless bar is LUCIDOSD_NO_BAR
+static int show_new(lucidosd_t *osd, const char *message, double bar,
+                    lucidosd_position_t pos, int duration_ms)
 {
-    int ret = lucidosd_check(osd, !message), nchar, wchar;
-    if (ret) {
-        return ret;
-    }
+    int nchar, wchar;
     if (!FcUtf8Len((const FcChar8 *)message, (int)strlen(message), &nchar,
                    &wchar)) {
         return -3; // Not valid UTF-8
@@ -245,11 +244,12 @@ int lucidosd_text(lucidosd_t *osd, const char *message,
     }
 
     pthread_mutex_lock(&g_lock);
-    ret = show(osd, message, pos);
+    int ret = show(osd, message, bar, pos);
     if (ret == 0) {
         free(osd->text);
         osd->text = copy;
         copy = NULL;
+        osd->bar = bar;
         osd->pos = pos;
         osd->visible = 1;
         if (!set_timeout(osd, duration_ms)) {
@@ -260,6 +260,22 @@ int lucidosd_text(lucidosd_t *osd, const char *message,
     pthread_mutex_unlock(&g_lock);
     free(copy);
     return ret;
+}
+
+int lucidosd_text(lucidosd_t *osd, const char *message,
+                  lucidosd_position_t pos, int duration_ms)
+{
+    int ret = lucidosd_check(osd, !message);
+    return ret ? ret
+               : show_new(osd, message, LUCIDOSD_NO_BAR, pos, duration_ms);
+}
+
+int lucidosd_bar(lucidosd_t *osd, const char *label, double value,
+                 lucidosd_position_t pos, int duration_ms)
+{
+    return osd ? show_new(osd, label ? label : "", lucidosd_bar_value(value),
+                          pos, duration_ms)
+               : -1;
 }
 
 int lucidosd_set_color(lucidosd_t *osd, uint32_t color)

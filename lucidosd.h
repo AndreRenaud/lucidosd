@@ -109,17 +109,19 @@ int lucidosd_set_monitor(lucidosd_t *osd, int monitor);
 // value on error.
 int lucidosd_monitor_count(lucidosd_t *osd);
 
-// lucidosd_bar displays a progress bar on the screen.
-// Not implemented: no backend defines this function, so a call to it does
-// not link.
+// lucidosd_bar displays a bar (e.g. a volume level), with an optional label
+// on its left. It replaces the current text or bar, in the same way as
+// lucidosd_text(), and uses the OSD's colour and font: the bar is as high as
+// half a line of text, and 8 lines long.
 // @param osd The OSD.
-// @param value The value to display (0.0 to 1.0).
+// @param label The label (UTF-8, e.g. "Volume"), or NULL for none.
+// @param value How full the bar is, from 0.0 to 1.0 (other values are
+// clamped).
 // @param pos The position on the screen where the bar will be displayed.
-// @param duration_ms The duration in milliseconds for which the bar will be
-// displayed.
+// @param duration_ms As for lucidosd_text().
 // @return 0 on success, negative value on error.
-int lucidosd_bar(lucidosd_t *osd, double value, lucidosd_position_t pos,
-                 int duration_ms);
+int lucidosd_bar(lucidosd_t *osd, const char *label, double value,
+                 lucidosd_position_t pos, int duration_ms);
 
 #ifdef __cplusplus
 }

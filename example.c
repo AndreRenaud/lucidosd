@@ -12,8 +12,9 @@ int main(void)
         return 1;
     }
 
-    // Shown for 1 second, then removed automatically
-    lucidosd_text(volume, "Volume 50%", OSD_TOP_CENTER, 1000);
+    // A bar half full, with a speaker symbol (U+1F50A) as its label. It is
+    // shown for 1 second, then removed automatically.
+    lucidosd_bar(volume, "\xF0\x9F\x94\x8A", 0.5, OSD_TOP_CENTER, 1000);
 
     // A second OSD, shown at the same time as the first
     lucidosd_t *title = NULL;
@@ -23,8 +24,13 @@ int main(void)
         lucidosd_destroy(volume);
         return 1;
     }
-    lucidosd_text(title, "Now playing:\nSomething", OSD_BOTTOM_LEFT, 0);
+    // Text with a musical note symbol (U+266A)
+    lucidosd_text(title, "\xE2\x99\xAA Now playing:\nSomething",
+                  OSD_BOTTOM_LEFT, 0);
     sleep(2);
+
+    // A bar with a text label, which stays until it is replaced
+    lucidosd_bar(volume, "Volume", 0.8, OSD_TOP_CENTER, 0);
 
     // Change the appearance of text that is on the screen
     lucidosd_set_color(title, 0x00FF00FF);

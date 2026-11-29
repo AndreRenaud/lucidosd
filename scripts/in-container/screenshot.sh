@@ -24,10 +24,11 @@ DEST=$SRC/docs/screenshots
 trap 'fix_ownership "$SRC/build" "$DEST"' EXIT
 
 # Keep these in sync with scripts/screenshots.sh
-TEXT="Volume: 75%"
+TEXT=$'\xF0\x9F\x94\x8A'
 COLOR=00FF00FF
 FONT=Monaco
-SIZE=48
+SIZE=36
+BAR=bar=0.75
 
 build_sources
 mkdir -p "$DEST"
@@ -69,7 +70,7 @@ esac
 log "Showing OSD ($POSITION)"
 coproc OSD {
     "${RUN[@]}" "./tests/osd_show$EXE" "$TEXT" "$COLOR" "$FONT" "$SIZE" \
-        "$POSITION" 2>&1
+        "$POSITION" "$BAR" 2>&1
 }
 shown=0
 while IFS= read -r line <&"${OSD[0]}"; do
