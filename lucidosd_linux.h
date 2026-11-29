@@ -12,35 +12,27 @@
 
 #include "lucidosd.h"
 
-// X11 (also works under XWayland)
-struct lucidosd_x11;
-int lucidosd_x11_create(struct lucidosd_x11 **osd, uint32_t color,
-                        const char *font_name, double font_size);
-int lucidosd_x11_show(struct lucidosd_x11 *osd, const char *message,
-                      lucidosd_position_t pos, int offset_x, int offset_y,
-                      int monitor);
-void lucidosd_x11_hide(struct lucidosd_x11 *osd);
-int lucidosd_x11_set_color(struct lucidosd_x11 *osd, uint32_t color);
-int lucidosd_x11_set_font(struct lucidosd_x11 *osd, const char *font_name,
-                          double font_size);
-int lucidosd_x11_monitor_count(struct lucidosd_x11 *osd);
-void lucidosd_x11_destroy(struct lucidosd_x11 *osd);
+struct lucidosd_impl; // A backend's own OSD
 
+struct lucidosd_backend {
+    // Returns 0, a negative error code, or -6 if the backend can't be used
+    // (no display, or no layer-shell on Wayland)
+    int (*create)(struct lucidosd_impl **osd, uint32_t color,
+                  const char *font_name, double font_size);
+    int (*show)(struct lucidosd_impl *osd, const char *message,
+                lucidosd_position_t pos, int offset_x, int offset_y,
+                int monitor);
+    void (*hide)(struct lucidosd_impl *osd);
+    int (*set_color)(struct lucidosd_impl *osd, uint32_t color);
+    int (*set_font)(struct lucidosd_impl *osd, const char *font_name,
+                    double font_size);
+    int (*monitor_count)(struct lucidosd_impl *osd);
+    void (*destroy)(struct lucidosd_impl *osd);
+};
+
+extern const struct lucidosd_backend lucidosd_x11; // Also under XWayland
 #ifdef LUCIDOSD_WAYLAND
-// Native Wayland, using the wlr-layer-shell protocol. lucidosd_wayland_create
-// returns -6 if there is no Wayland display or it lacks layer-shell.
-struct lucidosd_wayland;
-int lucidosd_wayland_create(struct lucidosd_wayland **osd, uint32_t color,
-                            const char *font_name, double font_size);
-int lucidosd_wayland_show(struct lucidosd_wayland *osd, const char *message,
-                          lucidosd_position_t pos, int offset_x, int offset_y,
-                          int monitor);
-void lucidosd_wayland_hide(struct lucidosd_wayland *osd);
-int lucidosd_wayland_set_color(struct lucidosd_wayland *osd, uint32_t color);
-int lucidosd_wayland_set_font(struct lucidosd_wayland *osd,
-                              const char *font_name, double font_size);
-int lucidosd_wayland_monitor_count(struct lucidosd_wayland *osd);
-void lucidosd_wayland_destroy(struct lucidosd_wayland *osd);
+extern const struct lucidosd_backend lucidosd_wayland; // wlr-layer-shell
 #endif
 
 #endif

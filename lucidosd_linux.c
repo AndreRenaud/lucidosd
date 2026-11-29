@@ -22,13 +22,12 @@
 
 #include <fontconfig/fontconfig.h>
 
+#include "lucidosd_internal.h"
 #include "lucidosd_linux.h"
 
-enum backend { BACKEND_X11, BACKEND_WAYLAND };
-
 struct lucidosd {
-    enum backend backend;
-    void *impl; // struct lucidosd_x11 or struct lucidosd_wayland
+    const struct lucidosd_backend *backend;
+    struct lucidosd_impl *impl;
 
     // The text on the screen, so it can be drawn again after a change
     char *text;
@@ -46,80 +45,38 @@ struct lucidosd {
     int quit;
 };
 
+// Serialises all backend calls (with g_lock held from here on)
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
-// --- Backend dispatch (called with g_lock held) ----------------------------
-
-static int backend_show(struct lucidosd *osd, const char *message,
-                        lucidosd_position_t pos)
+static int show(struct lucidosd *osd, const char *message,
+                lucidosd_position_t pos)
 {
-#ifdef LUCIDOSD_WAYLAND
-    if (osd->backend == BACKEND_WAYLAND) {
-        return lucidosd_wayland_show(osd->impl, message, pos, osd->offset_x,
-                                     osd->offset_y, osd->monitor);
-    }
-#endif
-    return lucidosd_x11_show(osd->impl, message, pos, osd->offset_x,
-                             osd->offset_y, osd->monitor);
+    return osd->backend->show(osd->impl, message, pos, osd->offset_x,
+                              osd->offset_y, osd->monitor);
 }
 
-static void backend_hide(struct lucidosd *osd)
+static void hide(struct lucidosd *osd)
 {
-#ifdef LUCIDOSD_WAYLAND
-    if (osd->backend == BACKEND_WAYLAND) {
-        lucidosd_wayland_hide(osd->impl);
-        return;
+    if (osd->visible) {
+        osd->backend->hide(osd->impl);
+        osd->visible = 0;
     }
-#endif
-    lucidosd_x11_hide(osd->impl);
-}
-
-static int backend_set_color(struct lucidosd *osd, uint32_t color)
-{
-#ifdef LUCIDOSD_WAYLAND
-    if (osd->backend == BACKEND_WAYLAND) {
-        return lucidosd_wayland_set_color(osd->impl, color);
-    }
-#endif
-    return lucidosd_x11_set_color(osd->impl, color);
-}
-
-static int backend_set_font(struct lucidosd *osd, const char *font_name,
-                            double font_size)
-{
-#ifdef LUCIDOSD_WAYLAND
-    if (osd->backend == BACKEND_WAYLAND) {
-        return lucidosd_wayland_set_font(osd->impl, font_name, font_size);
-    }
-#endif
-    return lucidosd_x11_set_font(osd->impl, font_name, font_size);
-}
-
-static int backend_monitor_count(struct lucidosd *osd)
-{
-#ifdef LUCIDOSD_WAYLAND
-    if (osd->backend == BACKEND_WAYLAND) {
-        return lucidosd_wayland_monitor_count(osd->impl);
-    }
-#endif
-    return lucidosd_x11_monitor_count(osd->impl);
-}
-
-static void backend_destroy(struct lucidosd *osd)
-{
-#ifdef LUCIDOSD_WAYLAND
-    if (osd->backend == BACKEND_WAYLAND) {
-        lucidosd_wayland_destroy(osd->impl);
-        return;
-    }
-#endif
-    lucidosd_x11_destroy(osd->impl);
 }
 
 // Draws the text on the screen again after a change, if there is any
 static int redraw(struct lucidosd *osd)
 {
-    return osd->visible ? backend_show(osd, osd->text, osd->pos) : 0;
+    return osd->visible ? show(osd, osd->text, osd->pos) : 0;
+}
+
+// After a change (ret 0): draws the text again. Unlocks g_lock.
+static int redraw_and_unlock(struct lucidosd *osd, int ret)
+{
+    if (ret == 0) {
+        ret = redraw(osd);
+    }
+    pthread_mutex_unlock(&g_lock);
+    return ret;
 }
 
 // --- Display timeout -------------------------------------------------------
@@ -147,10 +104,7 @@ static void *timer_thread(void *arg)
             continue;
         }
         osd->deadline_set = 0;
-        if (osd->visible) {
-            backend_hide(osd);
-            osd->visible = 0;
-        }
+        hide(osd);
     }
     pthread_mutex_unlock(&g_lock);
     return NULL;
@@ -190,21 +144,16 @@ static int create_backend(struct lucidosd *osd, uint32_t color,
     const char *forced = getenv("LUCIDOSD_BACKEND");
     int force_x11 = forced && strcmp(forced, "x11") == 0;
     int force_wayland = forced && strcmp(forced, "wayland") == 0;
-
 #ifdef LUCIDOSD_WAYLAND
     if (!force_x11 && (force_wayland || getenv("WAYLAND_DISPLAY"))) {
-        struct lucidosd_wayland *impl = NULL;
-        int ret = lucidosd_wayland_create(&impl, color, font_name, font_size);
-        if (ret == 0) {
-            osd->backend = BACKEND_WAYLAND;
-            osd->impl = impl;
-            return 0;
-        }
+        osd->backend = &lucidosd_wayland;
+        int ret =
+            osd->backend->create(&osd->impl, color, font_name, font_size);
+        // -6: no usable Wayland display or no layer-shell, so fall back to
+        // X11 (XWayland)
         if (ret != -6 || force_wayland) {
             return ret == -6 ? -4 : ret;
         }
-        // -6: no usable Wayland display or no layer-shell, so fall back to
-        // X11 (XWayland)
     }
 #else
     (void)force_x11;
@@ -212,28 +161,19 @@ static int create_backend(struct lucidosd *osd, uint32_t color,
         return -4; // Built without Wayland support
     }
 #endif
-
-    struct lucidosd_x11 *impl = NULL;
-    int ret = lucidosd_x11_create(&impl, color, font_name, font_size);
-    if (ret == 0) {
-        osd->backend = BACKEND_X11;
-        osd->impl = impl;
-    }
-    return ret;
+    osd->backend = &lucidosd_x11;
+    return osd->backend->create(&osd->impl, color, font_name, font_size);
 }
 
 int lucidosd_create(lucidosd_t **result, uint32_t color,
                     const char *font_name, double font_size)
 {
-    if (!result) {
-        return -1;
+    int ret = lucidosd_check_font(result, font_name, font_size);
+    if (result) {
+        *result = NULL;
     }
-    *result = NULL;
-    if (!font_name) {
-        return -2; // Invalid font name
-    }
-    if (font_size <= 0) {
-        return -3; // Invalid font size
+    if (ret) {
+        return ret;
     }
 
     struct lucidosd *osd = calloc(1, sizeof(*osd));
@@ -254,7 +194,7 @@ int lucidosd_create(lucidosd_t **result, uint32_t color,
     }
 
     pthread_mutex_lock(&g_lock);
-    int ret = create_backend(osd, color, font_name, font_size);
+    ret = create_backend(osd, color, font_name, font_size);
     pthread_mutex_unlock(&g_lock);
     if (ret != 0) {
         pthread_cond_destroy(&osd->timer_cond);
@@ -279,7 +219,7 @@ int lucidosd_destroy(lucidosd_t *osd)
     }
 
     pthread_mutex_lock(&g_lock);
-    backend_destroy(osd);
+    osd->backend->destroy(osd->impl);
     pthread_mutex_unlock(&g_lock);
 
     pthread_cond_destroy(&osd->timer_cond);
@@ -291,13 +231,10 @@ int lucidosd_destroy(lucidosd_t *osd)
 int lucidosd_text(lucidosd_t *osd, const char *message,
                   lucidosd_position_t pos, int duration_ms)
 {
-    if (!osd) {
-        return -1;
+    int ret = lucidosd_check(osd, !message), nchar, wchar;
+    if (ret) {
+        return ret;
     }
-    if (!message) {
-        return -2; // Invalid message
-    }
-    int nchar, wchar;
     if (!FcUtf8Len((const FcChar8 *)message, (int)strlen(message), &nchar,
                    &wchar)) {
         return -3; // Not valid UTF-8
@@ -308,7 +245,7 @@ int lucidosd_text(lucidosd_t *osd, const char *message,
     }
 
     pthread_mutex_lock(&g_lock);
-    int ret = backend_show(osd, message, pos);
+    ret = show(osd, message, pos);
     if (ret == 0) {
         free(osd->text);
         osd->text = copy;
@@ -316,8 +253,7 @@ int lucidosd_text(lucidosd_t *osd, const char *message,
         osd->pos = pos;
         osd->visible = 1;
         if (!set_timeout(osd, duration_ms)) {
-            backend_hide(osd);
-            osd->visible = 0;
+            hide(osd);
             ret = -4;
         }
     }
@@ -332,64 +268,42 @@ int lucidosd_set_color(lucidosd_t *osd, uint32_t color)
         return -1;
     }
     pthread_mutex_lock(&g_lock);
-    int ret = backend_set_color(osd, color);
-    if (ret == 0) {
-        ret = redraw(osd);
-    }
-    pthread_mutex_unlock(&g_lock);
-    return ret;
+    return redraw_and_unlock(osd, osd->backend->set_color(osd->impl, color));
 }
 
 int lucidosd_set_font(lucidosd_t *osd, const char *font_name,
                       double font_size)
 {
-    if (!osd) {
-        return -1;
-    }
-    if (!font_name) {
-        return -2; // Invalid font name
-    }
-    if (font_size <= 0) {
-        return -3; // Invalid font size
+    int ret = lucidosd_check_font(osd, font_name, font_size);
+    if (ret) {
+        return ret;
     }
     pthread_mutex_lock(&g_lock);
-    int ret = backend_set_font(osd, font_name, font_size);
-    if (ret == 0) {
-        ret = redraw(osd);
-    }
-    pthread_mutex_unlock(&g_lock);
-    return ret;
+    return redraw_and_unlock(
+        osd, osd->backend->set_font(osd->impl, font_name, font_size));
 }
 
 int lucidosd_set_offset(lucidosd_t *osd, int x, int y)
 {
-    if (!osd) {
-        return -1;
-    }
-    if (x < 0 || y < 0) {
-        return -2; // Invalid offset
+    int ret = lucidosd_check(osd, x < 0 || y < 0);
+    if (ret) {
+        return ret;
     }
     pthread_mutex_lock(&g_lock);
     osd->offset_x = x;
     osd->offset_y = y;
-    int ret = redraw(osd);
-    pthread_mutex_unlock(&g_lock);
-    return ret;
+    return redraw_and_unlock(osd, 0);
 }
 
 int lucidosd_set_monitor(lucidosd_t *osd, int monitor)
 {
-    if (!osd) {
-        return -1;
-    }
-    if (monitor < LUCIDOSD_MONITOR_POINTER) {
-        return -2; // Invalid monitor
+    int ret = lucidosd_check(osd, monitor < LUCIDOSD_MONITOR_POINTER);
+    if (ret) {
+        return ret;
     }
     pthread_mutex_lock(&g_lock);
     osd->monitor = monitor;
-    int ret = redraw(osd);
-    pthread_mutex_unlock(&g_lock);
-    return ret;
+    return redraw_and_unlock(osd, 0);
 }
 
 int lucidosd_monitor_count(lucidosd_t *osd)
@@ -398,7 +312,7 @@ int lucidosd_monitor_count(lucidosd_t *osd)
         return -1;
     }
     pthread_mutex_lock(&g_lock);
-    int ret = backend_monitor_count(osd);
+    int ret = osd->backend->monitor_count(osd->impl);
     pthread_mutex_unlock(&g_lock);
     return ret;
 }

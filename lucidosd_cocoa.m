@@ -187,9 +187,8 @@ static CGPathRef create_glyph_path(CTFrameRef frame, CGPoint frame_origin)
 static NSScreen *choose_screen(int monitor)
 {
     NSArray<NSScreen *> *screens = [NSScreen screens];
-    enum { max_screens = 32 };
-    struct lucidosd_rect rects[max_screens];
-    int count = (int)MIN(screens.count, (NSUInteger)max_screens);
+    struct lucidosd_rect rects[LUCIDOSD_MAX_MONITORS];
+    int count = (int)MIN(screens.count, (NSUInteger)LUCIDOSD_MAX_MONITORS);
     if (count == 0) {
         return nil;
     }
@@ -250,9 +249,11 @@ static NSScreen *choose_screen(int monitor)
     NSScreen *screen = choose_screen(self.monitor);
     NSRect area = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1024, 768);
     int x, y_down;
-    lucidosd_place(self.pos, 0, 0, (int)area.size.width,
-                   (int)area.size.height, (int)win_w, (int)win_h,
-                   self.offsetX, self.offsetY, &x, &y_down);
+    lucidosd_place(self.pos,
+                   (struct lucidosd_rect){0, 0, (int)area.size.width,
+                                          (int)area.size.height},
+                   (int)win_w, (int)win_h, self.offsetX, self.offsetY, &x,
+                   &y_down);
     NSRect win_rect = NSMakeRect(
         area.origin.x + x, area.origin.y + area.size.height - y_down - win_h,
         win_w, win_h);
@@ -410,21 +411,32 @@ static BOOL run_on_main_thread(dispatch_block_t block)
     return YES;
 }
 
-// Runs block on the main thread now, or queues it there (from another
-// thread) and returns straight away. Skipped if the OSD is destroyed first.
-static void update_on_main_thread(LucidOSDController *osd,
-                                  dispatch_block_t block)
+static LucidOSDController *controller(lucidosd_t *osd)
 {
+    return (__bridge LucidOSDController *)(void *)osd;
+}
+
+// Unless error (an argument check) is set, changes the OSD on the main
+// thread: now, or queued there from another thread (then skipped if the OSD
+// is destroyed first). Returns error.
+static int update_on_main_thread(lucidosd_t *handle, int error,
+                                 void (^block)(LucidOSDController *osd))
+{
+    if (error) {
+        return error;
+    }
+    LucidOSDController *osd = controller(handle);
     if ([NSThread isMainThread]) {
-        block();
+        block(osd);
         process_events();
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
           if (!osd.isClosed) {
-              block();
+              block(osd);
           }
         });
     }
+    return 0;
 }
 
 static NSFont *find_font(const char *font_name, double font_size)
@@ -458,23 +470,15 @@ static LucidOSDController *create_on_main(uint32_t color, NSFont *font)
     return osd;
 }
 
-static LucidOSDController *controller(lucidosd_t *osd)
-{
-    return (__bridge LucidOSDController *)(void *)osd;
-}
-
 int lucidosd_create(lucidosd_t **result, uint32_t color,
                     const char *font_name, double font_size)
 {
-    if (!result) {
-        return -1;
+    int ret = lucidosd_check_font(result, font_name, font_size);
+    if (result) {
+        *result = NULL;
     }
-    *result = NULL;
-    if (!font_name) {
-        return -2; // Invalid font name
-    }
-    if (font_size <= 0) {
-        return -3; // Invalid font size
+    if (ret) {
+        return ret;
     }
     NSFont *font = find_font(font_name, font_size);
 
@@ -510,87 +514,54 @@ int lucidosd_destroy(lucidosd_t *handle)
 int lucidosd_text(lucidosd_t *handle, const char *message,
                   lucidosd_position_t pos, int duration_ms)
 {
-    if (!handle) {
-        return -1;
+    int ret = lucidosd_check(handle, !message);
+    NSString *text = ret ? nil : [NSString stringWithUTF8String:message];
+    if (!ret && !text) {
+        ret = -3; // Not valid UTF-8
     }
-    if (!message) {
-        return -2; // Invalid message
-    }
-    NSString *text = [NSString stringWithUTF8String:message];
-    if (!text) {
-        return -3; // Not valid UTF-8
-    }
-    LucidOSDController *osd = controller(handle);
-    update_on_main_thread(osd, ^{
+    return update_on_main_thread(handle, ret, ^(LucidOSDController *osd) {
       [osd showText:text position:pos duration:duration_ms];
     });
-    return 0;
 }
 
 int lucidosd_set_color(lucidosd_t *handle, uint32_t color)
 {
-    if (!handle) {
-        return -1;
-    }
-    LucidOSDController *osd = controller(handle);
-    update_on_main_thread(osd, ^{
-      [osd setColor:color];
-    });
-    return 0;
+    return update_on_main_thread(handle, handle ? 0 : -1,
+                                 ^(LucidOSDController *osd) {
+                                   [osd setColor:color];
+                                 });
 }
 
 int lucidosd_set_font(lucidosd_t *handle, const char *font_name,
                       double font_size)
 {
-    if (!handle) {
-        return -1;
-    }
-    if (!font_name) {
-        return -2; // Invalid font name
-    }
-    if (font_size <= 0) {
-        return -3; // Invalid font size
-    }
-    NSFont *font = find_font(font_name, font_size);
-    LucidOSDController *osd = controller(handle);
-    update_on_main_thread(osd, ^{
+    int ret = lucidosd_check_font(handle, font_name, font_size);
+    NSFont *font = ret ? nil : find_font(font_name, font_size);
+    return update_on_main_thread(handle, ret, ^(LucidOSDController *osd) {
       osd.font = font;
       [osd redraw];
     });
-    return 0;
 }
 
 int lucidosd_set_offset(lucidosd_t *handle, int x, int y)
 {
-    if (!handle) {
-        return -1;
-    }
-    if (x < 0 || y < 0) {
-        return -2; // Invalid offset
-    }
-    LucidOSDController *osd = controller(handle);
-    update_on_main_thread(osd, ^{
-      osd.offsetX = x;
-      osd.offsetY = y;
-      [osd redraw];
-    });
-    return 0;
+    return update_on_main_thread(handle,
+                                 lucidosd_check(handle, x < 0 || y < 0),
+                                 ^(LucidOSDController *osd) {
+                                   osd.offsetX = x;
+                                   osd.offsetY = y;
+                                   [osd redraw];
+                                 });
 }
 
 int lucidosd_set_monitor(lucidosd_t *handle, int monitor)
 {
-    if (!handle) {
-        return -1;
-    }
-    if (monitor < LUCIDOSD_MONITOR_POINTER) {
-        return -2; // Invalid monitor
-    }
-    LucidOSDController *osd = controller(handle);
-    update_on_main_thread(osd, ^{
-      osd.monitor = monitor;
-      [osd redraw];
-    });
-    return 0;
+    return update_on_main_thread(
+        handle, lucidosd_check(handle, monitor < LUCIDOSD_MONITOR_POINTER),
+        ^(LucidOSDController *osd) {
+          osd.monitor = monitor;
+          [osd redraw];
+        });
 }
 
 int lucidosd_monitor_count(lucidosd_t *handle)

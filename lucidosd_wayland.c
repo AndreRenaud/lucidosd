@@ -10,8 +10,8 @@
 // are rendered at the largest output scale so text is sharp on HiDPI
 // screens.
 //
-// lucidosd_set_monitor() picks a wl_output by its position (from
-// xdg-output, as wlroots always gives 0,0 in wl_output). There is no
+// lucidosd_set_monitor() picks a wl_output by its xdg-output position
+// (wl_output's own position is always 0,0 on wlroots). There is no
 // primary output and no global pointer position, so for
 // LUCIDOSD_MONITOR_PRIMARY and LUCIDOSD_MONITOR_POINTER the compositor
 // chooses the output.
@@ -52,12 +52,12 @@ struct output {
     struct wl_output *wl;
     struct zxdg_output_v1 *xdg;
     uint32_t name;
-    int x, y; // Position in the compositor's global space
+    int x, y; // Position in the compositor's global space (xdg-output)
     int scale;
     struct output *next;
 };
 
-struct lucidosd_wayland {
+struct lucidosd_impl {
     struct wl_display *display;
     struct wl_registry *registry;
     struct wl_compositor *compositor;
@@ -88,13 +88,8 @@ static void output_geometry(void *data, struct wl_output *wl, int32_t x,
                             int32_t subpixel, const char *make,
                             const char *model, int32_t transform)
 {
-    (void)wl, (void)phys_w, (void)phys_h;
+    (void)data, (void)wl, (void)x, (void)y, (void)phys_w, (void)phys_h;
     (void)subpixel, (void)make, (void)model, (void)transform;
-    struct output *o = data;
-    if (!o->xdg) { // xdg-output gives a better position
-        o->x = x;
-        o->y = y;
-    }
 }
 
 static void output_mode(void *data, struct wl_output *wl, uint32_t flags,
@@ -142,22 +137,15 @@ static void xdg_output_done(void *data, struct zxdg_output_v1 *xdg)
     (void)data, (void)xdg;
 }
 
-static void xdg_output_text(void *data, struct zxdg_output_v1 *xdg,
-                            const char *text)
-{
-    (void)data, (void)xdg, (void)text;
-}
-
+// Version 1 (as bound) has no name and description events
 static const struct zxdg_output_v1_listener xdg_output_listener = {
     .logical_position = xdg_output_position,
     .logical_size = xdg_output_size,
     .done = xdg_output_done,
-    .name = xdg_output_text,
-    .description = xdg_output_text,
 };
 
 // Asks for the output's position, if the compositor supports xdg-output
-static void watch_output(struct lucidosd_wayland *osd, struct output *o)
+static void watch_output(struct lucidosd_impl *osd, struct output *o)
 {
     if (osd->output_manager && !o->xdg) {
         o->xdg =
@@ -177,7 +165,7 @@ static void free_output(struct output *o)
 
 // The scale to render at when the compositor picks the output: the largest
 // of all outputs, since the surface may move between them
-static int max_scale(struct lucidosd_wayland *osd)
+static int max_scale(struct lucidosd_impl *osd)
 {
     int scale = 1;
     for (struct output *o = osd->outputs; o; o = o->next) {
@@ -188,16 +176,14 @@ static int max_scale(struct lucidosd_wayland *osd)
     return scale;
 }
 
-#define MAX_OUTPUTS 32
-
 // The output for monitor (see lucidosd_set_monitor), or NULL to let the
 // compositor choose
-static struct output *choose_output(struct lucidosd_wayland *osd, int monitor)
+static struct output *choose_output(struct lucidosd_impl *osd, int monitor)
 {
-    struct output *outputs[MAX_OUTPUTS];
-    struct lucidosd_rect rects[MAX_OUTPUTS];
+    struct output *outputs[LUCIDOSD_MAX_MONITORS];
+    struct lucidosd_rect rects[LUCIDOSD_MAX_MONITORS];
     int count = 0;
-    for (struct output *o = osd->outputs; o && count < MAX_OUTPUTS;
+    for (struct output *o = osd->outputs; o && count < LUCIDOSD_MAX_MONITORS;
          o = o->next) {
         outputs[count] = o;
         rects[count++] = (struct lucidosd_rect){o->x, o->y, 0, 0};
@@ -212,7 +198,7 @@ static void registry_global(void *data, struct wl_registry *registry,
                             uint32_t name, const char *interface,
                             uint32_t version)
 {
-    struct lucidosd_wayland *osd = data;
+    struct lucidosd_impl *osd = data;
     if (strcmp(interface, wl_compositor_interface.name) == 0 &&
         version >= 3) {
         osd->compositor =
@@ -249,7 +235,7 @@ static void registry_global_remove(void *data, struct wl_registry *registry,
                                    uint32_t name)
 {
     (void)registry;
-    struct lucidosd_wayland *osd = data;
+    struct lucidosd_impl *osd = data;
     for (struct output **o = &osd->outputs; *o; o = &(*o)->next) {
         if ((*o)->name == name) {
             struct output *gone = *o;
@@ -271,7 +257,7 @@ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
                             uint32_t serial, uint32_t width, uint32_t height)
 {
     (void)width, (void)height; // We choose our own size
-    struct lucidosd_wayland *osd = data;
+    struct lucidosd_impl *osd = data;
     zwlr_layer_surface_v1_ack_configure(ls, serial);
     osd->configured = 1;
 }
@@ -279,7 +265,7 @@ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
 static void layer_closed(void *data, struct zwlr_layer_surface_v1 *ls)
 {
     (void)ls;
-    ((struct lucidosd_wayland *)data)->closed = 1;
+    ((struct lucidosd_impl *)data)->closed = 1;
 }
 
 static const struct zwlr_layer_surface_v1_listener layer_listener = {
@@ -287,7 +273,7 @@ static const struct zwlr_layer_surface_v1_listener layer_listener = {
     .closed = layer_closed,
 };
 
-static void destroy_surface(struct lucidosd_wayland *osd)
+static void destroy_surface(struct lucidosd_impl *osd)
 {
     if (osd->layer_surface) {
         zwlr_layer_surface_v1_destroy(osd->layer_surface);
@@ -302,7 +288,7 @@ static void destroy_surface(struct lucidosd_wayland *osd)
     osd->closed = 0;
 }
 
-static int create_surface(struct lucidosd_wayland *osd, struct output *output)
+static int create_surface(struct lucidosd_impl *osd, struct output *output)
 {
     osd->surface = wl_compositor_create_surface(osd->compositor);
     if (!osd->surface) {
@@ -346,7 +332,7 @@ static void free_buffer(struct buffer *buf)
 }
 
 // Frees buffers the compositor has finished with
-static void free_released_buffers(struct lucidosd_wayland *osd)
+static void free_released_buffers(struct lucidosd_impl *osd)
 {
     struct buffer **b = &osd->buffers;
     while (*b) {
@@ -360,7 +346,7 @@ static void free_released_buffers(struct lucidosd_wayland *osd)
     }
 }
 
-static struct buffer *create_buffer(struct lucidosd_wayland *osd, int width,
+static struct buffer *create_buffer(struct lucidosd_impl *osd, int width,
                                     int height)
 {
     int stride = width * 4;
@@ -400,7 +386,7 @@ static struct buffer *create_buffer(struct lucidosd_wayland *osd, int width,
 
 // --- Text ------------------------------------------------------------------
 
-static int open_face(struct lucidosd_wayland *osd, const char *font_name,
+static int open_face(struct lucidosd_impl *osd, const char *font_name,
                      FT_Face *face)
 {
     // Ask for the requested family first, falling back to any monospace
@@ -431,79 +417,75 @@ static int open_face(struct lucidosd_wayland *osd, const char *font_name,
     return ok;
 }
 
-// Iterates over the code points of a line, calling fn for each glyph with
-// the pen position. Returns the line's advance width.
-typedef void (*glyph_fn)(struct lucidosd_wayland *osd, FT_GlyphSlot slot,
-                         int pen_x, void *ctx);
-
-static int walk_line(struct lucidosd_wayland *osd, const char *line, int len,
-                     FT_Int32 load_flags, glyph_fn fn, void *ctx)
+// Composites one glyph's coverage into pixels (premultiplied ARGB, width x
+// height) with its origin at (x, y)
+static void draw_glyph(struct lucidosd_impl *osd, FT_GlyphSlot slot,
+                       uint32_t *pixels, int width, int height, int x, int y)
 {
-    int pen_x = 0;
-    while (len > 0) {
-        FcChar32 ch;
-        int used = FcUtf8ToUcs4((const FcChar8 *)line, &ch, len);
-        if (used <= 0) {
-            break;
-        }
-        line += used;
-        len -= used;
-        FT_UInt index = FT_Get_Char_Index(osd->face, ch);
-        if (FT_Load_Glyph(osd->face, index, load_flags) != 0) {
-            continue;
-        }
-        if (fn) {
-            fn(osd, osd->face->glyph, pen_x, ctx);
-        }
-        pen_x += (int)(osd->face->glyph->advance.x >> 6);
-    }
-    return pen_x;
-}
-
-struct render_ctx {
-    uint32_t *pixels;
-    int width, height;
-    int origin_x, baseline;
-};
-
-// Composites one glyph's coverage over the buffer (premultiplied ARGB)
-static void draw_glyph(struct lucidosd_wayland *osd, FT_GlyphSlot slot,
-                       int pen_x, void *data)
-{
-    struct render_ctx *ctx = data;
     FT_Bitmap *bm = &slot->bitmap;
-    int x0 = ctx->origin_x + pen_x + slot->bitmap_left;
-    int y0 = ctx->baseline - slot->bitmap_top;
-
-    for (unsigned int row = 0; row < bm->rows; row++) {
-        int y = y0 + (int)row;
-        if (y < 0 || y >= ctx->height) {
-            continue;
-        }
-        const unsigned char *src = bm->buffer + (int)row * bm->pitch;
-        for (unsigned int col = 0; col < bm->width; col++) {
-            int x = x0 + (int)col;
-            if (x < 0 || x >= ctx->width || !src[col]) {
+    int x0 = x + slot->bitmap_left, y0 = y - slot->bitmap_top;
+    for (int row = 0; row < (int)bm->rows; row++) {
+        const unsigned char *src = bm->buffer + row * bm->pitch;
+        for (int col = 0; col < (int)bm->width; col++) {
+            int px = x0 + col, py = y0 + row;
+            if (px < 0 || px >= width || py < 0 || py >= height ||
+                !src[col]) {
                 continue;
             }
-            uint32_t a = src[col] * osd->alpha / 255;
-            uint32_t *dst = &ctx->pixels[y * ctx->width + x];
-            uint32_t d = *dst;
-            uint32_t inv = 255 - a;
-            uint32_t out_a = a + ((d >> 24) & 0xFF) * inv / 255;
-            uint32_t out_r =
-                osd->red * a / 255 + ((d >> 16) & 0xFF) * inv / 255;
-            uint32_t out_g =
-                osd->green * a / 255 + ((d >> 8) & 0xFF) * inv / 255;
-            uint32_t out_b = osd->blue * a / 255 + (d & 0xFF) * inv / 255;
-            *dst = (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
+            uint32_t a = src[col] * osd->alpha / 255, inv = 255 - a;
+            uint32_t *dst = &pixels[py * width + px], d = *dst;
+            *dst = ((a + (d >> 24) * inv / 255) << 24) |
+                   ((osd->red * a / 255 + ((d >> 16) & 0xFF) * inv / 255)
+                    << 16) |
+                   ((osd->green * a / 255 + ((d >> 8) & 0xFF) * inv / 255)
+                    << 8) |
+                   (osd->blue * a / 255 + (d & 0xFF) * inv / 255);
         }
     }
 }
 
-int lucidosd_wayland_show(struct lucidosd_wayland *osd, const char *message,
-                          lucidosd_position_t pos, int offset_x, int offset_y,
-                          int monitor)
+// Measures the lines of message (in buffer pixels), and draws them into
+// pixels (width x height, if set) with their top-left corner at (pad, pad).
+// Returns the width; sets *lines.
+static int draw_lines(struct lucidosd_impl *osd, const char *message,
+                      uint32_t *pixels, int width, int height, int pad,
+                      int *lines)
+{
+    FT_Size_Metrics *metrics = &osd->face->size->metrics;
+    int line_height = (int)((metrics->ascender - metrics->descender) >> 6);
+    int baseline = pad + (int)(metrics->ascender >> 6), text_w = 0;
+    *lines = 0;
+    for (const char *line = message, *next; line; line = next) {
+        int len = lucidosd_line(line, &next), pen_x = 0;
+        while (len > 0) {
+            FcChar32 ch;
+            int used = FcUtf8ToUcs4((const FcChar8 *)line, &ch, len);
+            if (used <= 0) {
+                break;
+            }
+            line += used;
+            len -= used;
+            FT_UInt index = FT_Get_Char_Index(osd->face, ch);
+            if (FT_Load_Glyph(osd->face, index,
+                              pixels ? FT_LOAD_RENDER : FT_LOAD_DEFAULT)) {
+                continue;
+            }
+            if (pixels) {
+                draw_glyph(osd, osd->face->glyph, pixels, width, height,
+                           pad + pen_x, baseline);
+            }
+            pen_x += (int)(osd->face->glyph->advance.x >> 6);
+        }
+        text_w = pen_x > text_w ? pen_x : text_w;
+        baseline += line_height;
+        (*lines)++;
+    }
+    return text_w;
+}
+
+static int show(struct lucidosd_impl *osd, const char *message,
+                lucidosd_position_t pos, int offset_x, int offset_y,
+                int monitor)
 {
     // Pick up output changes and buffer releases
     if (wl_display_roundtrip(osd->display) < 0) {
@@ -526,28 +508,11 @@ int lucidosd_wayland_show(struct lucidosd_wayland *osd, const char *message,
         osd->face_scale = scale;
     }
     FT_Size_Metrics *metrics = &osd->face->size->metrics;
-    int ascent = (int)(metrics->ascender >> 6);
     int line_height = (int)((metrics->ascender - metrics->descender) >> 6);
-
-    // Measure the lines (in buffer pixels)
-    int text_w = 0, lines = 0;
-    const char *line = message;
-    for (;;) {
-        const char *nl = strchr(line, '\n');
-        int len = nl ? (int)(nl - line) : (int)strlen(line);
-        int w = walk_line(osd, line, len, FT_LOAD_DEFAULT, NULL, NULL);
-        if (w > text_w) {
-            text_w = w;
-        }
-        lines++;
-        if (!nl) {
-            break;
-        }
-        line = nl + 1;
-    }
+    int pad = LUCIDOSD_PADDING * scale, lines;
+    int text_w = draw_lines(osd, message, NULL, 0, 0, pad, &lines);
 
     // Surface size in logical pixels; the buffer must be a whole multiple
-    int pad = LUCIDOSD_PADDING * scale;
     int width = (text_w + pad * 2 + scale - 1) / scale;
     int height = (lines * line_height + pad * 2 + scale - 1) / scale;
     int buf_w = width * scale, buf_h = height * scale;
@@ -557,18 +522,7 @@ int lucidosd_wayland_show(struct lucidosd_wayland *osd, const char *message,
         return -4;
     }
     memset(buf->data, 0, buf->size); // Fully transparent
-    struct render_ctx ctx = {buf->data, buf_w, buf_h, pad, pad + ascent};
-    line = message;
-    for (;;) {
-        const char *nl = strchr(line, '\n');
-        int len = nl ? (int)(nl - line) : (int)strlen(line);
-        walk_line(osd, line, len, FT_LOAD_RENDER, draw_glyph, &ctx);
-        if (!nl) {
-            break;
-        }
-        line = nl + 1;
-        ctx.baseline += line_height;
-    }
+    draw_lines(osd, message, buf->data, buf_w, buf_h, pad, &lines);
 
     if (!osd->surface && !create_surface(osd, output)) {
         destroy_surface(osd);
@@ -576,22 +530,14 @@ int lucidosd_wayland_show(struct lucidosd_wayland *osd, const char *message,
     }
 
     // Anchor to the edges for this position; unanchored axes are centred
-    int col = (int)pos % 3, row = (int)pos / 3;
-    if (pos < OSD_TOP_LEFT || pos > OSD_BOTTOM_RIGHT) {
-        col = row = 1; // Unknown positions fall back to the centre
-    }
-    uint32_t anchor = 0;
-    if (col == 0) {
-        anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
-    } else if (col == 2) {
-        anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
-    }
-    if (row == 0) {
-        anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
-    } else if (row == 2) {
-        anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
-    }
-    zwlr_layer_surface_v1_set_anchor(osd->layer_surface, anchor);
+    static const uint32_t h_anchor[] = {ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT, 0,
+                                        ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT};
+    static const uint32_t v_anchor[] = {ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP, 0,
+                                        ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM};
+    int col, row;
+    lucidosd_grid(pos, &col, &row);
+    zwlr_layer_surface_v1_set_anchor(osd->layer_surface,
+                                     h_anchor[col] | v_anchor[row]);
     zwlr_layer_surface_v1_set_margin(osd->layer_surface, offset_y, offset_x,
                                      offset_y, offset_x);
     zwlr_layer_surface_v1_set_size(osd->layer_surface, (uint32_t)width,
@@ -622,31 +568,24 @@ int lucidosd_wayland_show(struct lucidosd_wayland *osd, const char *message,
     return wl_display_roundtrip(osd->display) < 0 ? -4 : 0;
 }
 
-void lucidosd_wayland_hide(struct lucidosd_wayland *osd)
+static void hide(struct lucidosd_impl *osd)
 {
     // Destroying the surface unmaps it; the next show makes a new one
-    if (osd->surface) {
-        destroy_surface(osd);
-        wl_display_roundtrip(osd->display);
-    }
+    destroy_surface(osd);
+    wl_display_roundtrip(osd->display);
 }
 
-static void set_rgba(struct lucidosd_wayland *osd, uint32_t color)
+static int set_color(struct lucidosd_impl *osd, uint32_t color)
 {
     osd->red = (color >> 24) & 0xFF;
     osd->green = (color >> 16) & 0xFF;
     osd->blue = (color >> 8) & 0xFF;
     osd->alpha = color & 0xFF;
-}
-
-int lucidosd_wayland_set_color(struct lucidosd_wayland *osd, uint32_t color)
-{
-    set_rgba(osd, color);
     return 0;
 }
 
-int lucidosd_wayland_set_font(struct lucidosd_wayland *osd,
-                              const char *font_name, double font_size)
+static int set_font(struct lucidosd_impl *osd, const char *font_name,
+                    double font_size)
 {
     FT_Face face;
     if (!open_face(osd, font_name, &face)) {
@@ -663,11 +602,8 @@ int lucidosd_wayland_set_font(struct lucidosd_wayland *osd,
 
 // --- Init / cleanup --------------------------------------------------------
 
-static void free_osd(struct lucidosd_wayland *osd)
+static void destroy(struct lucidosd_impl *osd)
 {
-    if (!osd) {
-        return;
-    }
     if (osd->display) {
         destroy_surface(osd);
         while (osd->buffers) {
@@ -709,45 +645,40 @@ static void free_osd(struct lucidosd_wayland *osd)
     free(osd);
 }
 
-int lucidosd_wayland_create(struct lucidosd_wayland **result, uint32_t color,
-                            const char *font_name, double font_size)
+static int create(struct lucidosd_impl **result, uint32_t color,
+                  const char *font_name, double font_size)
 {
-    struct lucidosd_wayland *osd = calloc(1, sizeof(*osd));
+    struct lucidosd_impl *osd = calloc(1, sizeof(*osd));
     if (!osd) {
         return -4;
     }
-    set_rgba(osd, color);
+    set_color(osd, color);
 
+    int ret = -6; // No Wayland display, or no layer-shell
     osd->display = wl_display_connect(NULL);
-    if (!osd->display) {
-        free_osd(osd);
-        return -6; // No Wayland display
+    if (osd->display) {
+        osd->registry = wl_display_get_registry(osd->display);
+        wl_registry_add_listener(osd->registry, &registry_listener, osd);
+        // Two roundtrips: one for the globals, one for the outputs' scales
+        // and positions
+        if (wl_display_roundtrip(osd->display) >= 0 &&
+            wl_display_roundtrip(osd->display) >= 0 && osd->compositor &&
+            osd->shm && osd->layer_shell) {
+            ret = FT_Init_FreeType(&osd->ft) == 0 &&
+                          set_font(osd, font_name, font_size) == 0
+                      ? 0
+                      : -4;
+        }
     }
-    osd->registry = wl_display_get_registry(osd->display);
-    wl_registry_add_listener(osd->registry, &registry_listener, osd);
-    // Two roundtrips: one for the globals, one for the outputs' scales and
-    // positions
-    if (wl_display_roundtrip(osd->display) < 0 ||
-        wl_display_roundtrip(osd->display) < 0) {
-        free_osd(osd);
-        return -6;
+    if (ret != 0) {
+        destroy(osd);
+        return ret;
     }
-    if (!osd->compositor || !osd->shm || !osd->layer_shell) {
-        free_osd(osd);
-        return -6; // The compositor doesn't support layer-shell
-    }
-
-    if (FT_Init_FreeType(&osd->ft) != 0 ||
-        lucidosd_wayland_set_font(osd, font_name, font_size) != 0) {
-        free_osd(osd);
-        return -4;
-    }
-
     *result = osd;
     return 0;
 }
 
-int lucidosd_wayland_monitor_count(struct lucidosd_wayland *osd)
+static int monitor_count(struct lucidosd_impl *osd)
 {
     if (wl_display_roundtrip(osd->display) < 0) {
         return -4;
@@ -759,7 +690,6 @@ int lucidosd_wayland_monitor_count(struct lucidosd_wayland *osd)
     return count;
 }
 
-void lucidosd_wayland_destroy(struct lucidosd_wayland *osd)
-{
-    free_osd(osd);
-}
+const struct lucidosd_backend lucidosd_wayland = {
+    create, show, hide, set_color, set_font, monitor_count, destroy,
+};

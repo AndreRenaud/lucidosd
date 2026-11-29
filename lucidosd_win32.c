@@ -103,13 +103,11 @@ static void make_thread_dpi_aware(void)
     }
 }
 
-#define MAX_MONITORS 32
-
 struct monitor_list {
     int count;
     int primary;
-    HMONITOR handles[MAX_MONITORS];
-    struct lucidosd_rect rects[MAX_MONITORS];
+    HMONITOR handles[LUCIDOSD_MAX_MONITORS];
+    struct lucidosd_rect rects[LUCIDOSD_MAX_MONITORS];
 };
 
 static BOOL CALLBACK add_monitor(HMONITOR monitor, HDC dc, LPRECT rect,
@@ -119,7 +117,8 @@ static BOOL CALLBACK add_monitor(HMONITOR monitor, HDC dc, LPRECT rect,
     struct monitor_list *list = (struct monitor_list *)data;
     MONITORINFO info;
     info.cbSize = sizeof(info);
-    if (list->count < MAX_MONITORS && GetMonitorInfoW(monitor, &info)) {
+    if (list->count < LUCIDOSD_MAX_MONITORS &&
+        GetMonitorInfoW(monitor, &info)) {
         if (info.dwFlags & MONITORINFOF_PRIMARY) {
             list->primary = list->count;
         }
@@ -133,33 +132,25 @@ static BOOL CALLBACK add_monitor(HMONITOR monitor, HDC dc, LPRECT rect,
     return TRUE;
 }
 
-static int count_monitors(void)
-{
-    struct monitor_list list;
-    memset(&list, 0, sizeof(list));
-    EnumDisplayMonitors(NULL, NULL, add_monitor, (LPARAM)&list);
-    return list.count;
-}
-
-// The monitor that shows the OSD (see lucidosd_set_monitor)
+// The monitor that shows the OSD (see lucidosd_set_monitor). NULL if there
+// are none: the callers then use the primary monitor's DPI and work area.
 static HMONITOR choose_monitor(int monitor)
 {
     struct monitor_list list;
     memset(&list, 0, sizeof(list));
     EnumDisplayMonitors(NULL, NULL, add_monitor, (LPARAM)&list);
-    if (list.count == 0) {
-        POINT origin = {0, 0};
-        return MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
-    }
-    int pointer[2], *have_pointer = NULL;
     POINT cursor;
+    int pointer[2], *have_pointer = NULL;
     if (monitor == LUCIDOSD_MONITOR_POINTER && GetCursorPos(&cursor)) {
         pointer[0] = cursor.x;
         pointer[1] = cursor.y;
         have_pointer = pointer;
     }
-    return list.handles[lucidosd_choose_monitor(
-        list.rects, list.count, monitor, list.primary, have_pointer)];
+    return list.count
+               ? list.handles[lucidosd_choose_monitor(list.rects, list.count,
+                                                      monitor, list.primary,
+                                                      have_pointer)]
+               : NULL;
 }
 
 // DPI of a monitor
@@ -225,14 +216,16 @@ struct font_request {
 
 // Sets the font name, falling back to a monospace font when the requested
 // one isn't installed (matching the other backends). The fixed-pitch
-// request in update_font covers systems without Consolas.
+// request in update_font covers systems without Consolas. font_name's last
+// character stays 0 (from calloc).
 static void set_font_name(struct lucidosd *osd, const wchar_t *name)
 {
-    wchar_t chosen[LF_FACESIZE];
-    wcsncpy(chosen, font_exists(name) ? name : k_fallback_font,
-            LF_FACESIZE - 1);
-    chosen[LF_FACESIZE - 1] = L'\0';
-    memcpy(osd->font_name, chosen, sizeof(chosen));
+    if (!font_exists(name)) {
+        name = k_fallback_font;
+    }
+    if (name != osd->font_name) {
+        wcsncpy(osd->font_name, name, LF_FACESIZE - 1);
+    }
 }
 
 static void set_rgba(struct lucidosd *osd, uint32_t color)
@@ -296,14 +289,9 @@ static int render_text(struct lucidosd *osd, const wchar_t *text,
     int win_w = text_rect.right + pad * 2;
     int win_h = text_rect.bottom + pad * 2;
 
-    BITMAPINFO bmi;
-    memset(&bmi, 0, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = win_w;
-    bmi.bmiHeader.biHeight = -win_h; // top-down
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
+    // 32-bit, top-down
+    BITMAPINFO bmi = {.bmiHeader = {sizeof(BITMAPINFOHEADER), win_w, -win_h,
+                                    1, 32, BI_RGB}};
 
     void *bits = NULL;
     HBITMAP dib =
@@ -335,22 +323,19 @@ static int render_text(struct lucidosd *osd, const wchar_t *text,
     }
 
     // Place the window within the monitor's work area
-    RECT work;
     MONITORINFO info;
     info.cbSize = sizeof(info);
-    if (GetMonitorInfoW(monitor, &info)) {
-        work = info.rcWork;
-    } else if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
-        work.left = work.top = 0;
-        work.right = GetSystemMetrics(SM_CXSCREEN);
-        work.bottom = GetSystemMetrics(SM_CYSCREEN);
+    if (!GetMonitorInfoW(monitor, &info)) {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &info.rcWork, 0);
     }
+    RECT *work = &info.rcWork;
+    struct lucidosd_rect area = {work->left, work->top,
+                                 work->right - work->left,
+                                 work->bottom - work->top};
     int x, y;
-    lucidosd_place(pos, work.left, work.top, work.right - work.left,
-                   work.bottom - work.top, win_w, win_h, margin_x, margin_y,
-                   &x, &y);
-
+    lucidosd_place(pos, area, win_w, win_h, margin_x, margin_y, &x, &y);
     POINT dst = {x, y};
+
     POINT src = {0, 0};
     SIZE size = {win_w, win_h};
     BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -369,6 +354,12 @@ out:
     DeleteDC(mem_dc);
     ReleaseDC(NULL, screen_dc);
     return ret;
+}
+
+// Draws the text again after a change, if it is on the screen
+static int redraw(struct lucidosd *osd)
+{
+    return osd->visible ? render_text(osd, osd->text, osd->pos) : 0;
 }
 
 static LRESULT CALLBACK osd_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
@@ -411,7 +402,7 @@ static LRESULT CALLBACK osd_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
         break;
     case WM_LUCIDOSD_SET_COLOR:
         set_rgba(osd, (uint32_t)wparam);
-        return osd->visible ? render_text(osd, osd->text, osd->pos) : 0;
+        return redraw(osd);
     case WM_LUCIDOSD_SET_FONT: {
         const struct font_request *req = (const struct font_request *)lparam;
         set_font_name(osd, req->name);
@@ -420,15 +411,15 @@ static LRESULT CALLBACK osd_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
         if (!update_font(osd, monitor_dpi(choose_monitor(osd->monitor)))) {
             return -4;
         }
-        return osd->visible ? render_text(osd, osd->text, osd->pos) : 0;
+        return redraw(osd);
     }
     case WM_LUCIDOSD_SET_OFFSET:
         osd->offset_x = (int)wparam;
         osd->offset_y = (int)lparam;
-        return osd->visible ? render_text(osd, osd->text, osd->pos) : 0;
+        return redraw(osd);
     case WM_LUCIDOSD_SET_MONITOR:
         osd->monitor = (int)(INT_PTR)wparam;
-        return osd->visible ? render_text(osd, osd->text, osd->pos) : 0;
+        return redraw(osd);
     case WM_LUCIDOSD_QUIT:
         DestroyWindow(hwnd);
         return 0;
@@ -517,15 +508,12 @@ static void font_name_to_wide(const char *name, wchar_t out[LF_FACESIZE])
 int lucidosd_create(lucidosd_t **result, uint32_t color,
                     const char *font_name, double font_size)
 {
-    if (!result) {
-        return -1;
+    int ret = lucidosd_check_font(result, font_name, font_size);
+    if (result) {
+        *result = NULL;
     }
-    *result = NULL;
-    if (!font_name) {
-        return -2; // Invalid font name
-    }
-    if (font_size <= 0) {
-        return -3; // Invalid font size
+    if (ret) {
+        return ret;
     }
 
     struct lucidosd *osd = calloc(1, sizeof(*osd));
@@ -563,13 +551,10 @@ int lucidosd_create(lucidosd_t **result, uint32_t color,
 int lucidosd_text(lucidosd_t *osd, const char *message,
                   lucidosd_position_t pos, int duration_ms)
 {
-    if (!osd) {
-        return -1;
+    int ret = lucidosd_check(osd, !message);
+    if (ret) {
+        return ret;
     }
-    if (!message) {
-        return -2; // Invalid message
-    }
-
     wchar_t *wide = utf8_to_wide(message);
     if (!wide) {
         return -3; // Not valid UTF-8
@@ -577,9 +562,9 @@ int lucidosd_text(lucidosd_t *osd, const char *message,
 
     // SendMessage blocks until the OSD thread has rendered the text
     struct text_request req = {wide, pos, duration_ms};
-    LRESULT ret = SendMessageW(osd->hwnd, WM_LUCIDOSD_TEXT, 0, (LPARAM)&req);
+    ret = (int)SendMessageW(osd->hwnd, WM_LUCIDOSD_TEXT, 0, (LPARAM)&req);
     free(wide);
-    return (int)ret;
+    return ret;
 }
 
 int lucidosd_set_color(lucidosd_t *osd, uint32_t color)
@@ -594,14 +579,9 @@ int lucidosd_set_color(lucidosd_t *osd, uint32_t color)
 int lucidosd_set_font(lucidosd_t *osd, const char *font_name,
                       double font_size)
 {
-    if (!osd) {
-        return -1;
-    }
-    if (!font_name) {
-        return -2; // Invalid font name
-    }
-    if (font_size <= 0) {
-        return -3; // Invalid font size
+    int ret = lucidosd_check_font(osd, font_name, font_size);
+    if (ret) {
+        return ret;
     }
     struct font_request req;
     font_name_to_wide(font_name, req.name);
@@ -612,34 +592,23 @@ int lucidosd_set_font(lucidosd_t *osd, const char *font_name,
 
 int lucidosd_set_offset(lucidosd_t *osd, int x, int y)
 {
-    if (!osd) {
-        return -1;
-    }
-    if (x < 0 || y < 0) {
-        return -2; // Invalid offset
-    }
-    return (int)SendMessageW(osd->hwnd, WM_LUCIDOSD_SET_OFFSET, (WPARAM)x,
-                             (LPARAM)y);
+    int ret = lucidosd_check(osd, x < 0 || y < 0);
+    return ret ? ret
+               : (int)SendMessageW(osd->hwnd, WM_LUCIDOSD_SET_OFFSET,
+                                   (WPARAM)x, (LPARAM)y);
 }
 
 int lucidosd_set_monitor(lucidosd_t *osd, int monitor)
 {
-    if (!osd) {
-        return -1;
-    }
-    if (monitor < LUCIDOSD_MONITOR_POINTER) {
-        return -2; // Invalid monitor
-    }
-    return (int)SendMessageW(osd->hwnd, WM_LUCIDOSD_SET_MONITOR,
-                             (WPARAM)(INT_PTR)monitor, 0);
+    int ret = lucidosd_check(osd, monitor < LUCIDOSD_MONITOR_POINTER);
+    return ret ? ret
+               : (int)SendMessageW(osd->hwnd, WM_LUCIDOSD_SET_MONITOR,
+                                   (WPARAM)(INT_PTR)monitor, 0);
 }
 
 int lucidosd_monitor_count(lucidosd_t *osd)
 {
-    if (!osd) {
-        return -1;
-    }
-    return count_monitors();
+    return osd ? GetSystemMetrics(SM_CMONITORS) : -1;
 }
 
 int lucidosd_destroy(lucidosd_t *osd)

@@ -13,7 +13,7 @@
 //
 // Either way the X server paints the window from its background, so no
 // client-side event processing is required to keep it visible. The mode is
-// chosen in lucidosd_x11_create().
+// chosen in create().
 //
 // Threading: each OSD has its own X connection, and lucidosd_linux.c never
 // calls into this backend from two threads at once, so no XInitThreads()
@@ -35,7 +35,7 @@
 #include "lucidosd_internal.h"
 #include "lucidosd_linux.h"
 
-struct lucidosd_x11 {
+struct lucidosd_impl {
     Display *dpy;
     int screen;
     Window win;
@@ -61,30 +61,33 @@ static double get_scale(Display *dpy)
     return value > 0 ? value / 96.0 : 1.0;
 }
 
-// Intersects a with b, returning 0 if they don't overlap
-static int intersect(struct lucidosd_rect *a, const struct lucidosd_rect *b)
-{
-    int x1 = a->x > b->x ? a->x : b->x;
-    int y1 = a->y > b->y ? a->y : b->y;
-    int x2 = a->x + a->w < b->x + b->w ? a->x + a->w : b->x + b->w;
-    int y2 = a->y + a->h < b->y + b->h ? a->y + a->h : b->y + b->h;
-    if (x2 <= x1 || y2 <= y1) {
-        return 0;
-    }
-    a->x = x1;
-    a->y = y1;
-    a->w = x2 - x1;
-    a->h = y2 - y1;
-    return 1;
-}
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
 
-#define MAX_MONITORS 32
+// Reads a CARDINAL[] property of the root window. Returns the number of
+// values (0 if it isn't set); free *values with XFree.
+static unsigned long get_cardinals(Display *dpy, Window root,
+                                   const char *name, long **values)
+{
+    Atom type;
+    int format;
+    unsigned long count = 0, remaining;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(dpy, root, XInternAtom(dpy, name, False), 0, 1024,
+                           False, XA_CARDINAL, &type, &format, &count,
+                           &remaining, &data) != Success ||
+        format != 32) {
+        count = 0;
+    }
+    *values = (long *)data;
+    return data ? count : 0;
+}
 
 // Gets the bounds of the monitors (RandR 1.5) and the array index of the
 // primary one. Without RandR 1.5 the whole screen is one monitor. Returns
 // the number of monitors.
 static int get_monitors(Display *dpy, int screen,
-                        struct lucidosd_rect monitors[MAX_MONITORS],
+                        struct lucidosd_rect monitors[LUCIDOSD_MAX_MONITORS],
                         int *primary)
 {
     Window root = RootWindow(dpy, screen);
@@ -97,7 +100,8 @@ static int get_monitors(Display *dpy, int screen,
         (major > 1 || (major == 1 && minor >= 5))) {
         int found = 0;
         XRRMonitorInfo *info = XRRGetMonitors(dpy, root, True, &found);
-        for (int i = 0; info && i < found && count < MAX_MONITORS; i++) {
+        for (int i = 0; info && i < found && count < LUCIDOSD_MAX_MONITORS;
+             i++) {
             if (info[i].primary) {
                 *primary = count;
             }
@@ -123,7 +127,7 @@ static struct lucidosd_rect get_work_area(Display *dpy, int screen,
                                           int monitor)
 {
     Window root = RootWindow(dpy, screen);
-    struct lucidosd_rect monitors[MAX_MONITORS];
+    struct lucidosd_rect monitors[LUCIDOSD_MAX_MONITORS];
     int primary;
     int monitor_count = get_monitors(dpy, screen, monitors, &primary);
 
@@ -141,41 +145,29 @@ static struct lucidosd_rect get_work_area(Display *dpy, int screen,
         monitors, monitor_count, monitor, primary, have_pointer)];
 
     // _NET_WORKAREA holds x, y, width, height for each desktop
-    Atom type;
-    int format;
-    unsigned long count, remaining;
-    unsigned char *data = NULL;
+    long *values;
     long desktop = 0;
-    if (XGetWindowProperty(dpy, root,
-                           XInternAtom(dpy, "_NET_CURRENT_DESKTOP", False), 0,
-                           1, False, XA_CARDINAL, &type, &format, &count,
-                           &remaining, &data) == Success &&
-        data && count == 1 && format == 32) {
-        desktop = ((long *)data)[0];
+    if (get_cardinals(dpy, root, "_NET_CURRENT_DESKTOP", &values) == 1) {
+        desktop = values[0];
     }
-    if (data) {
-        XFree(data);
-        data = NULL;
+    if (values) {
+        XFree(values);
     }
-    if (XGetWindowProperty(dpy, root,
-                           XInternAtom(dpy, "_NET_WORKAREA", False), 0, 1024,
-                           False, XA_CARDINAL, &type, &format, &count,
-                           &remaining, &data) == Success &&
-        data && format == 32 && count >= 4) {
-        long *values = (long *)data;
+    unsigned long count = get_cardinals(dpy, root, "_NET_WORKAREA", &values);
+    if (count >= 4) {
         if (desktop < 0 || (unsigned long)(desktop + 1) * 4 > count) {
             desktop = 0;
         }
-        struct lucidosd_rect work = {
-            (int)values[desktop * 4], (int)values[desktop * 4 + 1],
-            (int)values[desktop * 4 + 2], (int)values[desktop * 4 + 3]};
-        struct lucidosd_rect clipped = area;
-        if (intersect(&clipped, &work)) {
-            area = clipped;
+        const long *w = &values[desktop * 4];
+        int x1 = MAX(area.x, (int)w[0]), y1 = MAX(area.y, (int)w[1]);
+        int x2 = MIN(area.x + area.w, (int)(w[0] + w[2]));
+        int y2 = MIN(area.y + area.h, (int)(w[1] + w[3]));
+        if (x2 > x1 && y2 > y1) {
+            area = (struct lucidosd_rect){x1, y1, x2 - x1, y2 - y1};
         }
     }
-    if (data) {
-        XFree(data);
+    if (values) {
+        XFree(values);
     }
     return area;
 }
@@ -236,11 +228,8 @@ static XftFont *open_font(Display *dpy, int screen, const char *font_name,
                        antialias ? True : False, NULL);
 }
 
-static void free_osd(struct lucidosd_x11 *osd)
+static void destroy(struct lucidosd_impl *osd)
 {
-    if (!osd) {
-        return;
-    }
     if (osd->dpy) {
         if (osd->font) {
             XftFontClose(osd->dpy, osd->font);
@@ -263,7 +252,7 @@ static void free_osd(struct lucidosd_x11 *osd)
 // Sets the colour of the text. In translucent mode this is the colour the
 // glyphs are drawn in; in shaped mode it is the window's background (the
 // glyphs only form its shape), with the alpha as the window opacity.
-static int apply_color(struct lucidosd_x11 *osd, uint32_t color)
+static int set_color(struct lucidosd_impl *osd, uint32_t color)
 {
     unsigned int red = (color >> 24) & 0xFF;
     unsigned int green = (color >> 16) & 0xFF;
@@ -280,7 +269,7 @@ static int apply_color(struct lucidosd_x11 *osd, uint32_t color)
         XftColor text_color;
         if (!XftColorAllocValue(osd->dpy, osd->visual, osd->colormap, &rc,
                                 &text_color)) {
-            return 0;
+            return -4;
         }
         if (osd->text_color_set) {
             XftColorFree(osd->dpy, osd->visual, osd->colormap,
@@ -288,7 +277,7 @@ static int apply_color(struct lucidosd_x11 *osd, uint32_t color)
         }
         osd->text_color = text_color;
         osd->text_color_set = 1;
-        return 1;
+        return 0;
     }
 
     XColor xc;
@@ -309,16 +298,11 @@ static int apply_color(struct lucidosd_x11 *osd, uint32_t color)
                     XInternAtom(osd->dpy, "_NET_WM_WINDOW_OPACITY", False),
                     XA_CARDINAL, 32, PropModeReplace,
                     (unsigned char *)&opacity, 1);
-    return 1;
+    return 0;
 }
 
-int lucidosd_x11_set_color(struct lucidosd_x11 *osd, uint32_t color)
-{
-    return apply_color(osd, color) ? 0 : -4;
-}
-
-int lucidosd_x11_set_font(struct lucidosd_x11 *osd, const char *font_name,
-                          double font_size)
+static int set_font(struct lucidosd_impl *osd, const char *font_name,
+                    double font_size)
 {
     // font_size is in logical pixels; scale it for HiDPI screens
     XftFont *font = open_font(osd->dpy, osd->screen, font_name,
@@ -333,17 +317,17 @@ int lucidosd_x11_set_font(struct lucidosd_x11 *osd, const char *font_name,
     return 0;
 }
 
-int lucidosd_x11_create(struct lucidosd_x11 **result, uint32_t color,
-                        const char *font_name, double font_size)
+static int create(struct lucidosd_impl **result, uint32_t color,
+                  const char *font_name, double font_size)
 {
-    struct lucidosd_x11 *osd = calloc(1, sizeof(*osd));
+    struct lucidosd_impl *osd = calloc(1, sizeof(*osd));
     if (!osd) {
         return -4;
     }
 
     osd->dpy = XOpenDisplay(NULL);
     if (!osd->dpy) {
-        free_osd(osd);
+        destroy(osd);
         return -4; // No X display
     }
     osd->screen = DefaultScreen(osd->dpy);
@@ -351,7 +335,7 @@ int lucidosd_x11_create(struct lucidosd_x11 **result, uint32_t color,
     int shape_event, shape_error, shape_major, shape_minor;
     if (!XShapeQueryExtension(osd->dpy, &shape_event, &shape_error) ||
         !XShapeQueryVersion(osd->dpy, &shape_major, &shape_minor)) {
-        free_osd(osd);
+        destroy(osd);
         return -4; // Shape extension is required
     }
 
@@ -360,8 +344,8 @@ int lucidosd_x11_create(struct lucidosd_x11 **result, uint32_t color,
 
     osd->scale = get_scale(osd->dpy);
     osd->padding = (int)(LUCIDOSD_PADDING * osd->scale + 0.5);
-    if (lucidosd_x11_set_font(osd, font_name, font_size) != 0) {
-        free_osd(osd);
+    if (set_font(osd, font_name, font_size) != 0) {
+        destroy(osd);
         return -4;
     }
 
@@ -383,15 +367,15 @@ int lucidosd_x11_create(struct lucidosd_x11 **result, uint32_t color,
         osd->win = XCreateWindow(osd->dpy, root, 0, 0, 1, 1, 0, 32,
                                  InputOutput, osd->visual, mask, &attrs);
     } else {
-        // Shaped: the background colour (set by apply_color) is the text
+        // Shaped: the background colour (set by set_color) is the text
         // colour
         attrs.background_pixel = WhitePixel(osd->dpy, osd->screen);
         osd->win =
             XCreateWindow(osd->dpy, root, 0, 0, 1, 1, 0, CopyFromParent,
                           InputOutput, CopyFromParent, mask, &attrs);
     }
-    if (!osd->win || !apply_color(osd, color)) {
-        free_osd(osd);
+    if (!osd->win || set_color(osd, color) != 0) {
+        destroy(osd);
         return -4;
     }
 
@@ -413,56 +397,38 @@ int lucidosd_x11_create(struct lucidosd_x11 **result, uint32_t color,
     return 0;
 }
 
-// Draws each line of message, starting at (x, top)
-static void draw_lines(XftDraw *draw, XftColor *color, XftFont *font, int x,
-                       int top, const char *message)
+// Measures the lines of message, and draws them (if draw is set) with
+// their top-left corner at (pad, pad). Returns the width; sets *height.
+static int draw_lines(struct lucidosd_impl *osd, XftDraw *draw,
+                      XftColor *color, const char *message, int *height)
 {
-    int line_height = font->ascent + font->descent;
-    int y = top + font->ascent;
-    const char *line = message;
-    for (;;) {
-        const char *nl = strchr(line, '\n');
-        int len = nl ? (int)(nl - line) : (int)strlen(line);
-        XftDrawStringUtf8(draw, color, font, x, y, (const FcChar8 *)line,
-                          len);
-        if (!nl) {
-            break;
+    XftFont *font = osd->font;
+    int width = 0, y = osd->padding + font->ascent;
+    for (const char *line = message, *next; line; line = next) {
+        int len = lucidosd_line(line, &next);
+        XGlyphInfo extents;
+        XftTextExtentsUtf8(osd->dpy, font, (const FcChar8 *)line, len,
+                           &extents);
+        width = MAX(width, extents.xOff);
+        if (draw) {
+            XftDrawStringUtf8(draw, color, font, osd->padding, y,
+                              (const FcChar8 *)line, len);
         }
-        line = nl + 1;
-        y += line_height;
+        y += font->ascent + font->descent;
     }
+    *height = y - font->ascent - osd->padding;
+    return width;
 }
 
-int lucidosd_x11_show(struct lucidosd_x11 *osd, const char *message,
-                      lucidosd_position_t pos, int offset_x, int offset_y,
-                      int monitor)
+static int show(struct lucidosd_impl *osd, const char *message,
+                lucidosd_position_t pos, int offset_x, int offset_y,
+                int monitor)
 {
     Display *dpy = osd->dpy;
-    XftFont *font = osd->font;
-    int line_height = font->ascent + font->descent;
-
-    // Measure each line of the message
-    int text_w = 0;
-    int lines = 0;
-    const char *line = message;
-    for (;;) {
-        const char *nl = strchr(line, '\n');
-        int len = nl ? (int)(nl - line) : (int)strlen(line);
-        XGlyphInfo extents;
-        XftTextExtentsUtf8(dpy, font, (const FcChar8 *)line, len, &extents);
-        if (extents.xOff > text_w) {
-            text_w = extents.xOff;
-        }
-        lines++;
-        if (!nl) {
-            break;
-        }
-        line = nl + 1;
-    }
-
+    int text_h, text_w = draw_lines(osd, NULL, NULL, message, &text_h);
     int pad = osd->padding;
     int win_w = text_w + pad * 2;
-    int win_h = lines * line_height + pad * 2;
+    int win_h = text_h + pad * 2;
 
     if (osd->argb) {
         // Render antialiased text with alpha into a transparent pixmap and
@@ -474,7 +440,7 @@ int lucidosd_x11_show(struct lucidosd_x11 *osd, const char *message,
             XRenderColor clear = {0, 0, 0, 0};
             XRenderFillRectangle(dpy, PictOpSrc, XftDrawPicture(draw), &clear,
                                  0, 0, win_w, win_h);
-            draw_lines(draw, &osd->text_color, font, pad, pad, message);
+            draw_lines(osd, draw, &osd->text_color, message, &text_h);
             XftDrawDestroy(draw);
         }
         XSetWindowBackgroundPixmap(dpy, osd->win, pixmap);
@@ -489,12 +455,8 @@ int lucidosd_x11_show(struct lucidosd_x11 *osd, const char *message,
 
         XftDraw *draw = XftDrawCreateBitmap(dpy, mask);
         if (draw) {
-            XftColor on;
-            memset(&on, 0, sizeof(on));
-            on.pixel = 1;
-            on.color.red = on.color.green = on.color.blue = 0xFFFF;
-            on.color.alpha = 0xFFFF;
-            draw_lines(draw, &on, font, pad, pad, message);
+            XftColor on = {1, {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF}};
+            draw_lines(osd, draw, &on, message, &text_h);
             XftDrawDestroy(draw);
         }
 
@@ -505,7 +467,7 @@ int lucidosd_x11_show(struct lucidosd_x11 *osd, const char *message,
     // Position the window within the chosen monitor's work area
     struct lucidosd_rect area = get_work_area(dpy, osd->screen, monitor);
     int x, y;
-    lucidosd_place(pos, area.x, area.y, area.w, area.h, win_w, win_h,
+    lucidosd_place(pos, area, win_w, win_h,
                    (int)(offset_x * osd->scale + 0.5),
                    (int)(offset_y * osd->scale + 0.5), &x, &y);
     XMoveResizeWindow(dpy, osd->win, x, y, win_w, win_h);
@@ -522,23 +484,20 @@ int lucidosd_x11_show(struct lucidosd_x11 *osd, const char *message,
     return 0;
 }
 
-void lucidosd_x11_hide(struct lucidosd_x11 *osd)
+static void hide(struct lucidosd_impl *osd)
 {
-    if (osd->mapped) {
-        XUnmapWindow(osd->dpy, osd->win);
-        osd->mapped = 0;
-        XSync(osd->dpy, False);
-    }
+    XUnmapWindow(osd->dpy, osd->win);
+    osd->mapped = 0;
+    XSync(osd->dpy, False);
 }
 
-int lucidosd_x11_monitor_count(struct lucidosd_x11 *osd)
+static int monitor_count(struct lucidosd_impl *osd)
 {
-    struct lucidosd_rect monitors[MAX_MONITORS];
+    struct lucidosd_rect monitors[LUCIDOSD_MAX_MONITORS];
     int primary;
     return get_monitors(osd->dpy, osd->screen, monitors, &primary);
 }
 
-void lucidosd_x11_destroy(struct lucidosd_x11 *osd)
-{
-    free_osd(osd);
-}
+const struct lucidosd_backend lucidosd_x11 = {
+    create, show, hide, set_color, set_font, monitor_count, destroy,
+};
