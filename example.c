@@ -12,9 +12,8 @@ int main(void)
         return 1;
     }
 
-    // Shown for 2 seconds, then removed automatically
-    lucidosd_text(volume, "Volume 50%", OSD_TOP_CENTER, 2000);
-    sleep(3);
+    // Shown for 1 second, then removed automatically
+    lucidosd_text(volume, "Volume 50%", OSD_TOP_CENTER, 1000);
 
     // A second OSD, shown at the same time as the first
     lucidosd_t *title = NULL;
@@ -24,13 +23,12 @@ int main(void)
         lucidosd_destroy(volume);
         return 1;
     }
-    lucidosd_text(volume, "Volume 80%", OSD_TOP_CENTER, 0);
     lucidosd_text(title, "Now playing:\nSomething", OSD_BOTTOM_LEFT, 0);
     sleep(2);
 
     // Change the appearance of text that is on the screen
-    lucidosd_set_color(volume, 0x00FF00FF);
-    lucidosd_set_font(volume, "Monaco", 72.0);
+    lucidosd_set_color(title, 0x00FF00FF);
+    lucidosd_set_font(title, "Monaco", 72.0);
     lucidosd_set_offset(title, 100, 100);
     sleep(2);
 

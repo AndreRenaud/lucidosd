@@ -1,3 +1,20 @@
+// LucidOSD: on-screen display text for macOS, Windows, X11 and Wayland.
+//
+// Return values: 0 on success, or
+//   -1  osd is NULL
+//   -2  font_name or message is NULL, or an offset or monitor is invalid
+//   -3  font_size is 0 or less, or message is not valid UTF-8
+//   -4  the display, window, font or drawing failed
+//   -5  macOS: create or destroy off the main thread (see below)
+//
+// Threads: all functions may be called from any thread, for any OSD; calls
+// for one OSD run one at a time. On macOS, AppKit runs only on the main
+// thread: lucidosd_create() and lucidosd_destroy() called on another thread
+// need the application's event loop ([NSApp run]), or they return -5. The
+// other functions queue the change to the main thread and return at once.
+// A display timeout removes the text on time, even when the main thread is
+// busy.
+
 #ifndef LUCIDOSD_H
 #define LUCIDOSD_H
 
