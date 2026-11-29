@@ -16,9 +16,13 @@
 
 struct lucidosd_impl; // A backend's own OSD
 
+// create() result: the backend can't be used here. Not a public result.
+#define LUCIDOSD_BACKEND_UNAVAILABLE (-6)
+
 struct lucidosd_backend {
-    // Returns 0, a negative error code, or -6 if the backend can't be used
-    // (no display, or no layer-shell on Wayland)
+    // Return LUCIDOSD_OK or an error (lucidosd_result_t). create() returns
+    // LUCIDOSD_BACKEND_UNAVAILABLE if there is no display (or on Wayland, no
+    // layer-shell)
     int (*create)(struct lucidosd_impl **osd, uint32_t color,
                   const char *font_name, double font_size);
     int (*show)(struct lucidosd_impl *osd, const char *message, double bar,

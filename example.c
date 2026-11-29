@@ -6,8 +6,9 @@ int main(void)
 {
     // Semi-transparent red text, 56 pixels high
     lucidosd_t *volume = NULL;
-    int result = lucidosd_create(&volume, 0xFF0000A0, "Monaco", 56.0);
-    if (result != 0) {
+    lucidosd_result_t result =
+        lucidosd_create(&volume, 0xFF0000A0, "Monaco", 56.0);
+    if (result != LUCIDOSD_OK) {
         printf("Failed to create the OSD: %d\n", result);
         return 1;
     }
@@ -19,7 +20,7 @@ int main(void)
     // A second OSD, shown at the same time as the first
     lucidosd_t *title = NULL;
     result = lucidosd_create(&title, 0xFFFFFFC0, "Helvetica", 32.0);
-    if (result != 0) {
+    if (result != LUCIDOSD_OK) {
         printf("Failed to create the second OSD: %d\n", result);
         lucidosd_destroy(volume);
         return 1;

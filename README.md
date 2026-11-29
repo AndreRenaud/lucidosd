@@ -82,8 +82,8 @@ int main(void)
 {
     // Red text with full opacity, 56 pixels high
     lucidosd_t *osd;
-    int ret = lucidosd_create(&osd, 0xFF0000FF, "Monaco", 56.0);
-    if (ret != 0) {
+    lucidosd_result_t ret = lucidosd_create(&osd, 0xFF0000FF, "Monaco", 56.0);
+    if (ret != LUCIDOSD_OK) {
         fprintf(stderr, "lucidosd_create failed: %d\n", ret);
         return 1;
     }

@@ -545,7 +545,7 @@ static int show(struct lucidosd_impl *osd, const char *message, double bar,
 {
     // Pick up output changes and buffer releases
     if (wl_display_roundtrip(osd->display) < 0) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
     free_released_buffers(osd);
 
@@ -583,7 +583,7 @@ static int show(struct lucidosd_impl *osd, const char *message, double bar,
 
     struct buffer *buf = create_buffer(osd, buf_w, buf_h);
     if (!buf) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
     memset(buf->data, 0, buf->size); // Fully transparent
     draw_lines(osd, message, buf->data, buf_w, buf_h, pad, &lines);
@@ -602,7 +602,7 @@ static int show(struct lucidosd_impl *osd, const char *message, double bar,
 
     if (!osd->surface && !create_surface(osd, output)) {
         destroy_surface(osd);
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
 
     // Anchor to the edges for this position; unanchored axes are centred
@@ -625,12 +625,12 @@ static int show(struct lucidosd_impl *osd, const char *message, double bar,
         wl_surface_commit(osd->surface);
         while (!osd->configured && !osd->closed) {
             if (wl_display_dispatch(osd->display) < 0) {
-                return -4;
+                return LUCIDOSD_ERROR_SYSTEM;
             }
         }
         if (osd->closed) {
             destroy_surface(osd);
-            return -4;
+            return LUCIDOSD_ERROR_SYSTEM;
         }
     }
 
@@ -641,7 +641,7 @@ static int show(struct lucidosd_impl *osd, const char *message, double bar,
     wl_surface_commit(osd->surface);
 
     // Make sure the compositor has processed it before returning
-    return wl_display_roundtrip(osd->display) < 0 ? -4 : 0;
+    return wl_display_roundtrip(osd->display) < 0 ? LUCIDOSD_ERROR_SYSTEM : 0;
 }
 
 static void hide(struct lucidosd_impl *osd)
@@ -665,7 +665,7 @@ static int set_font(struct lucidosd_impl *osd, const char *font_name,
 {
     FT_Face face;
     if (!open_face(osd, font_name, 0, &face)) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
     if (osd->face) {
         FT_Done_Face(osd->face);
@@ -728,11 +728,12 @@ static int create(struct lucidosd_impl **result, uint32_t color,
 {
     struct lucidosd_impl *osd = calloc(1, sizeof(*osd));
     if (!osd) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
     set_color(osd, color);
 
-    int ret = -6; // No Wayland display, or no layer-shell
+    int ret =
+        LUCIDOSD_BACKEND_UNAVAILABLE; // No Wayland display, or no layer-shell
     osd->display = wl_display_connect(NULL);
     if (osd->display) {
         osd->registry = wl_display_get_registry(osd->display);
@@ -745,7 +746,7 @@ static int create(struct lucidosd_impl **result, uint32_t color,
             ret = FT_Init_FreeType(&osd->ft) == 0 &&
                           set_font(osd, font_name, font_size) == 0
                       ? 0
-                      : -4;
+                      : LUCIDOSD_ERROR_SYSTEM;
         }
     }
     if (ret != 0) {
@@ -759,7 +760,7 @@ static int create(struct lucidosd_impl **result, uint32_t color,
 static int monitor_count(struct lucidosd_impl *osd)
 {
     if (wl_display_roundtrip(osd->display) < 0) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
     int count = 0;
     for (struct output *o = osd->outputs; o; o = o->next) {

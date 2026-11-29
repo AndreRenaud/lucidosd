@@ -13,7 +13,8 @@
 //   busy main thread).
 // - lucidosd_create() and lucidosd_destroy() run on the main thread. From
 //   another thread they are handed to the main thread when the application
-//   is running its event loop ([NSApp run]); otherwise they return -5.
+//   is running its event loop ([NSApp run]); otherwise they return
+//   LUCIDOSD_ERROR_NOT_MAIN_THREAD.
 //
 // When the host application doesn't run an event loop (e.g. a command line
 // tool), LucidOSD processes pending events itself on each main-thread call.
@@ -398,8 +399,9 @@ static LucidOSDController *controller(lucidosd_t *osd)
 // Unless error (an argument check) is set, changes the OSD on the main
 // thread: now, or queued there from another thread (then skipped if the OSD
 // is destroyed first). Returns error.
-static int update_on_main_thread(lucidosd_t *handle, int error,
-                                 void (^block)(LucidOSDController *osd))
+static lucidosd_result_t
+update_on_main_thread(lucidosd_t *handle, lucidosd_result_t error,
+                      void (^block)(LucidOSDController *osd))
 {
     if (error) {
         return error;
@@ -449,8 +451,8 @@ static LucidOSDController *create_on_main(uint32_t color, NSFont *font)
     return osd;
 }
 
-int lucidosd_create(lucidosd_t **result, uint32_t color,
-                    const char *font_name, double font_size)
+lucidosd_result_t lucidosd_create(lucidosd_t **result, uint32_t color,
+                                  const char *font_name, double font_size)
 {
     int ret = lucidosd_check_font(result, font_name, font_size);
     if (result) {
@@ -465,37 +467,41 @@ int lucidosd_create(lucidosd_t **result, uint32_t color,
     if (!run_on_main_thread(^{
           osd = create_on_main(color, font);
         })) {
-        return -5; // Off the main thread with no event loop running
+        return LUCIDOSD_ERROR_NOT_MAIN_THREAD; // Off the main thread with no
+                                               // event loop running
     }
     if (!osd) {
-        return -4; // Failed to create window
+        return LUCIDOSD_ERROR_SYSTEM; // Failed to create window
     }
     *result = (__bridge_retained void *)osd;
     return 0;
 }
 
-int lucidosd_destroy(lucidosd_t *handle)
+lucidosd_result_t lucidosd_destroy(lucidosd_t *handle)
 {
     if (!handle) {
-        return -1;
+        return LUCIDOSD_ERROR_NULL_OSD;
     }
     LucidOSDController *osd = controller(handle);
     if (!run_on_main_thread(^{
           [osd close];
           process_events();
         })) {
-        return -5; // Off the main thread with no event loop running
+        return LUCIDOSD_ERROR_NOT_MAIN_THREAD; // Off the main thread with no
+                                               // event loop running
     }
     CFRelease((CFTypeRef)handle); // Balances the retain in lucidosd_create
     return 0;
 }
 
 // Shows message, and a bar after it unless bar is LUCIDOSD_NO_BAR
-static int show_new(lucidosd_t *handle, const char *message, double bar,
-                    lucidosd_position_t pos, int duration_ms)
+static lucidosd_result_t show_new(lucidosd_t *handle, const char *message,
+                                  double bar, lucidosd_position_t pos,
+                                  int duration_ms)
 {
     NSString *text = [NSString stringWithUTF8String:message];
-    return update_on_main_thread(handle, text ? 0 : -3, // -3: invalid UTF-8
+    return update_on_main_thread(handle,
+                                 text ? 0 : LUCIDOSD_ERROR_INVALID_UTF8,
                                  ^(LucidOSDController *osd) {
                                    [osd showText:text
                                              bar:bar
@@ -504,32 +510,33 @@ static int show_new(lucidosd_t *handle, const char *message, double bar,
                                  });
 }
 
-int lucidosd_text(lucidosd_t *handle, const char *message,
-                  lucidosd_position_t pos, int duration_ms)
+lucidosd_result_t lucidosd_text(lucidosd_t *handle, const char *message,
+                                lucidosd_position_t pos, int duration_ms)
 {
     int ret = lucidosd_check(handle, !message);
     return ret ? ret
                : show_new(handle, message, LUCIDOSD_NO_BAR, pos, duration_ms);
 }
 
-int lucidosd_bar(lucidosd_t *handle, const char *label, double value,
-                 lucidosd_position_t pos, int duration_ms)
+lucidosd_result_t lucidosd_bar(lucidosd_t *handle, const char *label,
+                               double value, lucidosd_position_t pos,
+                               int duration_ms)
 {
     return handle ? show_new(handle, label ? label : "",
                              lucidosd_bar_value(value), pos, duration_ms)
-                  : -1;
+                  : LUCIDOSD_ERROR_NULL_OSD;
 }
 
-int lucidosd_set_color(lucidosd_t *handle, uint32_t color)
+lucidosd_result_t lucidosd_set_color(lucidosd_t *handle, uint32_t color)
 {
-    return update_on_main_thread(handle, handle ? 0 : -1,
+    return update_on_main_thread(handle, handle ? 0 : LUCIDOSD_ERROR_NULL_OSD,
                                  ^(LucidOSDController *osd) {
                                    [osd setColor:color];
                                  });
 }
 
-int lucidosd_set_font(lucidosd_t *handle, const char *font_name,
-                      double font_size)
+lucidosd_result_t lucidosd_set_font(lucidosd_t *handle, const char *font_name,
+                                    double font_size)
 {
     int ret = lucidosd_check_font(handle, font_name, font_size);
     NSFont *font = ret ? nil : find_font(font_name, font_size);
@@ -539,7 +546,7 @@ int lucidosd_set_font(lucidosd_t *handle, const char *font_name,
     });
 }
 
-int lucidosd_set_offset(lucidosd_t *handle, int x, int y)
+lucidosd_result_t lucidosd_set_offset(lucidosd_t *handle, int x, int y)
 {
     return update_on_main_thread(handle,
                                  lucidosd_check(handle, x < 0 || y < 0),
@@ -550,7 +557,7 @@ int lucidosd_set_offset(lucidosd_t *handle, int x, int y)
                                  });
 }
 
-int lucidosd_set_monitor(lucidosd_t *handle, int monitor)
+lucidosd_result_t lucidosd_set_monitor(lucidosd_t *handle, int monitor)
 {
     return update_on_main_thread(
         handle, lucidosd_check(handle, monitor < LUCIDOSD_MONITOR_POINTER),
@@ -563,14 +570,14 @@ int lucidosd_set_monitor(lucidosd_t *handle, int monitor)
 int lucidosd_monitor_count(lucidosd_t *handle)
 {
     if (!handle) {
-        return -1;
+        return LUCIDOSD_ERROR_NULL_OSD;
     }
     // Core Graphics may be used from any thread. A mirror of another
     // display is not a separate screen.
     CGDirectDisplayID displays[32];
     uint32_t found = 0;
     if (CGGetActiveDisplayList(32, displays, &found) != kCGErrorSuccess) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
     int count = 0;
     for (uint32_t i = 0; i < found; i++) {

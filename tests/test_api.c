@@ -43,24 +43,31 @@ static const uint32_t k_color = 0x00FF00C0;
 
 static void test_null_handle(void)
 {
-    CHECK_EQ(lucidosd_create(NULL, k_color, "Monaco", 20.0), -1);
-    CHECK_EQ(lucidosd_text(NULL, "hello", OSD_TOP_CENTER, 0), -1);
-    CHECK_EQ(lucidosd_set_color(NULL, k_color), -1);
-    CHECK_EQ(lucidosd_set_font(NULL, "Monaco", 20.0), -1);
-    CHECK_EQ(lucidosd_set_offset(NULL, 10, 10), -1);
-    CHECK_EQ(lucidosd_set_monitor(NULL, 0), -1);
-    CHECK_EQ(lucidosd_monitor_count(NULL), -1);
-    CHECK_EQ(lucidosd_bar(NULL, "Volume", 0.5, OSD_TOP_CENTER, 0), -1);
-    CHECK_EQ(lucidosd_destroy(NULL), -1);
+    CHECK_EQ(lucidosd_create(NULL, k_color, "Monaco", 20.0),
+             LUCIDOSD_ERROR_NULL_OSD);
+    CHECK_EQ(lucidosd_text(NULL, "hello", OSD_TOP_CENTER, 0),
+             LUCIDOSD_ERROR_NULL_OSD);
+    CHECK_EQ(lucidosd_set_color(NULL, k_color), LUCIDOSD_ERROR_NULL_OSD);
+    CHECK_EQ(lucidosd_set_font(NULL, "Monaco", 20.0),
+             LUCIDOSD_ERROR_NULL_OSD);
+    CHECK_EQ(lucidosd_set_offset(NULL, 10, 10), LUCIDOSD_ERROR_NULL_OSD);
+    CHECK_EQ(lucidosd_set_monitor(NULL, 0), LUCIDOSD_ERROR_NULL_OSD);
+    CHECK_EQ(lucidosd_monitor_count(NULL), LUCIDOSD_ERROR_NULL_OSD);
+    CHECK_EQ(lucidosd_bar(NULL, "Volume", 0.5, OSD_TOP_CENTER, 0),
+             LUCIDOSD_ERROR_NULL_OSD);
+    CHECK_EQ(lucidosd_destroy(NULL), LUCIDOSD_ERROR_NULL_OSD);
 }
 
 static void test_create_validation(void)
 {
     lucidosd_t *osd = (lucidosd_t *)&osd; // Must be reset on failure
-    CHECK_EQ(lucidosd_create(&osd, k_color, NULL, 20.0), -2);
+    CHECK_EQ(lucidosd_create(&osd, k_color, NULL, 20.0),
+             LUCIDOSD_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(osd == NULL, 1);
-    CHECK_EQ(lucidosd_create(&osd, k_color, "Monaco", 0.0), -3);
-    CHECK_EQ(lucidosd_create(&osd, k_color, "Monaco", -5.0), -3);
+    CHECK_EQ(lucidosd_create(&osd, k_color, "Monaco", 0.0),
+             LUCIDOSD_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(lucidosd_create(&osd, k_color, "Monaco", -5.0),
+             LUCIDOSD_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(osd == NULL, 1);
 }
 
@@ -69,8 +76,10 @@ static void test_text(void)
     lucidosd_t *osd = NULL;
     CHECK_EQ(lucidosd_create(&osd, k_color, "Monaco", 32.0), 0);
 
-    CHECK_EQ(lucidosd_text(osd, NULL, OSD_TOP_CENTER, 0), -2);
-    CHECK_EQ(lucidosd_text(osd, "\xff\xfe invalid", OSD_TOP_CENTER, 0), -3);
+    CHECK_EQ(lucidosd_text(osd, NULL, OSD_TOP_CENTER, 0),
+             LUCIDOSD_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(lucidosd_text(osd, "\xff\xfe invalid", OSD_TOP_CENTER, 0),
+             LUCIDOSD_ERROR_INVALID_UTF8);
 
     for (int pos = OSD_TOP_LEFT; pos <= OSD_BOTTOM_RIGHT; pos++) {
         CHECK_EQ(lucidosd_text(osd, "Position", (lucidosd_position_t)pos, 0),
@@ -104,10 +113,14 @@ static void test_appearance(void)
     CHECK_EQ(lucidosd_set_font(osd, "NoSuchFontLucidOSD", 40.0), 0);
     CHECK_EQ(lucidosd_set_offset(osd, 200, 100), 0);
 
-    CHECK_EQ(lucidosd_set_font(osd, NULL, 20.0), -2);
-    CHECK_EQ(lucidosd_set_font(osd, "Monaco", 0.0), -3);
-    CHECK_EQ(lucidosd_set_offset(osd, -1, 0), -2);
-    CHECK_EQ(lucidosd_set_offset(osd, 0, -1), -2);
+    CHECK_EQ(lucidosd_set_font(osd, NULL, 20.0),
+             LUCIDOSD_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(lucidosd_set_font(osd, "Monaco", 0.0),
+             LUCIDOSD_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(lucidosd_set_offset(osd, -1, 0),
+             LUCIDOSD_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(lucidosd_set_offset(osd, 0, -1),
+             LUCIDOSD_ERROR_INVALID_ARGUMENT);
 
     CHECK_EQ(lucidosd_destroy(osd), 0);
 }
@@ -130,7 +143,8 @@ static void test_monitor(void)
     CHECK_EQ(lucidosd_text(osd, "Primary", OSD_TOP_LEFT, 0), 0);
     CHECK_EQ(lucidosd_set_monitor(osd, LUCIDOSD_MONITOR_PRIMARY), 0);
 
-    CHECK_EQ(lucidosd_set_monitor(osd, LUCIDOSD_MONITOR_POINTER - 1), -2);
+    CHECK_EQ(lucidosd_set_monitor(osd, LUCIDOSD_MONITOR_POINTER - 1),
+             LUCIDOSD_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(lucidosd_destroy(osd), 0);
 }
 
@@ -147,7 +161,8 @@ static void test_bar(void)
     CHECK_EQ(lucidosd_bar(osd, "Over", 7.5, OSD_BOTTOM_CENTER, 0), 0);
     CHECK_EQ(lucidosd_bar(osd, "Under", -1.0, OSD_BOTTOM_CENTER, 0), 0);
     CHECK_EQ(lucidosd_bar(osd, "NaN", NAN, OSD_BOTTOM_CENTER, 0), 0);
-    CHECK_EQ(lucidosd_bar(osd, "\xff\xfe invalid", 0.5, OSD_TOP_LEFT, 0), -3);
+    CHECK_EQ(lucidosd_bar(osd, "\xff\xfe invalid", 0.5, OSD_TOP_LEFT, 0),
+             LUCIDOSD_ERROR_INVALID_UTF8);
 
     // The bar is drawn again after a change
     CHECK_EQ(lucidosd_set_color(osd, 0xFF0000FF), 0);

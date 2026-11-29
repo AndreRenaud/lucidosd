@@ -105,16 +105,18 @@ static inline int lucidosd_line(const char *text, const char **next)
     return nl ? (int)(nl - text) : (int)strlen(text);
 }
 
-// Argument checks for the public functions: return 0 or the error code
-static inline int lucidosd_check(const void *osd, int invalid)
+// Argument checks for the public functions: return LUCIDOSD_OK or the error
+static inline lucidosd_result_t lucidosd_check(const void *osd, int invalid)
 {
-    return !osd ? -1 : invalid ? -2 : 0;
+    return !osd      ? LUCIDOSD_ERROR_NULL_OSD
+           : invalid ? LUCIDOSD_ERROR_INVALID_ARGUMENT
+                     : LUCIDOSD_OK;
 }
 
-static inline int lucidosd_check_font(const void *osd, const char *font_name,
-                                      double font_size)
+static inline lucidosd_result_t
+lucidosd_check_font(const void *osd, const char *font_name, double font_size)
 {
-    return !osd ? -1 : !font_name ? -2 : font_size <= 0 ? -3 : 0;
+    return lucidosd_check(osd, !font_name || !(font_size > 0));
 }
 
 // lucidosd_choose_monitor returns the array index of the monitor in

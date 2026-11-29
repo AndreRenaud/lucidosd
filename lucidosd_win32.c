@@ -262,13 +262,13 @@ static int render_text(struct lucidosd *osd, const wchar_t *text, double bar,
                        lucidosd_position_t pos)
 {
     const UINT dt_flags = DT_LEFT | DT_TOP | DT_NOPREFIX | DT_EXPANDTABS;
-    int ret = -4;
+    int ret = LUCIDOSD_ERROR_SYSTEM;
 
     // Work in physical pixels, scaled for the monitor's DPI
     HMONITOR monitor = choose_monitor(osd->monitor);
     UINT dpi = monitor_dpi(monitor);
     if (!update_font(osd, dpi)) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
     int pad = MulDiv(LUCIDOSD_PADDING, (int)dpi, 96);
     int margin_x = MulDiv(osd->offset_x, (int)dpi, 96);
@@ -385,7 +385,7 @@ static LRESULT CALLBACK osd_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
         const struct text_request *req = (const struct text_request *)lparam;
         wchar_t *copy = _wcsdup(req->text);
         if (!copy) {
-            return -4;
+            return LUCIDOSD_ERROR_SYSTEM;
         }
         int ret = render_text(osd, copy, req->bar, req->pos);
         if (ret != 0) {
@@ -422,7 +422,7 @@ static LRESULT CALLBACK osd_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
         osd->font_size = req->size;
         osd->font_dpi = 0; // Make update_font create a new font
         if (!update_font(osd, monitor_dpi(choose_monitor(osd->monitor)))) {
-            return -4;
+            return LUCIDOSD_ERROR_SYSTEM;
         }
         return redraw(osd);
     }
@@ -518,8 +518,8 @@ static void font_name_to_wide(const char *name, wchar_t out[LF_FACESIZE])
     }
 }
 
-int lucidosd_create(lucidosd_t **result, uint32_t color,
-                    const char *font_name, double font_size)
+lucidosd_result_t lucidosd_create(lucidosd_t **result, uint32_t color,
+                                  const char *font_name, double font_size)
 {
     int ret = lucidosd_check_font(result, font_name, font_size);
     if (result) {
@@ -531,7 +531,7 @@ int lucidosd_create(lucidosd_t **result, uint32_t color,
 
     struct lucidosd *osd = calloc(1, sizeof(*osd));
     if (!osd) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
     set_rgba(osd, color);
     osd->font_size = font_size;
@@ -542,19 +542,19 @@ int lucidosd_create(lucidosd_t **result, uint32_t color,
     osd->ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!osd->ready) {
         free_osd(osd);
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
     osd->thread = CreateThread(NULL, 0, osd_thread, osd, 0, NULL);
     if (!osd->thread) {
         free_osd(osd);
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
 
     WaitForSingleObject(osd->ready, INFINITE);
     if (!osd->init_ok) {
         WaitForSingleObject(osd->thread, INFINITE);
         free_osd(osd);
-        return -4; // Failed to create window
+        return LUCIDOSD_ERROR_SYSTEM; // Failed to create window
     }
 
     *result = osd;
@@ -562,12 +562,13 @@ int lucidosd_create(lucidosd_t **result, uint32_t color,
 }
 
 // Shows message, and a bar after it unless bar is LUCIDOSD_NO_BAR
-static int show_new(lucidosd_t *osd, const char *message, double bar,
-                    lucidosd_position_t pos, int duration_ms)
+static lucidosd_result_t show_new(lucidosd_t *osd, const char *message,
+                                  double bar, lucidosd_position_t pos,
+                                  int duration_ms)
 {
     wchar_t *wide = utf8_to_wide(message);
     if (!wide) {
-        return -3; // Not valid UTF-8
+        return LUCIDOSD_ERROR_INVALID_UTF8; // Not valid UTF-8
     }
     // SendMessage blocks until the OSD thread has rendered the text
     struct text_request req = {wide, bar, pos, duration_ms};
@@ -576,33 +577,34 @@ static int show_new(lucidosd_t *osd, const char *message, double bar,
     return ret;
 }
 
-int lucidosd_text(lucidosd_t *osd, const char *message,
-                  lucidosd_position_t pos, int duration_ms)
+lucidosd_result_t lucidosd_text(lucidosd_t *osd, const char *message,
+                                lucidosd_position_t pos, int duration_ms)
 {
     int ret = lucidosd_check(osd, !message);
     return ret ? ret
                : show_new(osd, message, LUCIDOSD_NO_BAR, pos, duration_ms);
 }
 
-int lucidosd_bar(lucidosd_t *osd, const char *label, double value,
-                 lucidosd_position_t pos, int duration_ms)
+lucidosd_result_t lucidosd_bar(lucidosd_t *osd, const char *label,
+                               double value, lucidosd_position_t pos,
+                               int duration_ms)
 {
     return osd ? show_new(osd, label ? label : "", lucidosd_bar_value(value),
                           pos, duration_ms)
-               : -1;
+               : LUCIDOSD_ERROR_NULL_OSD;
 }
 
-int lucidosd_set_color(lucidosd_t *osd, uint32_t color)
+lucidosd_result_t lucidosd_set_color(lucidosd_t *osd, uint32_t color)
 {
     if (!osd) {
-        return -1;
+        return LUCIDOSD_ERROR_NULL_OSD;
     }
     return (int)SendMessageW(osd->hwnd, WM_LUCIDOSD_SET_COLOR, (WPARAM)color,
                              0);
 }
 
-int lucidosd_set_font(lucidosd_t *osd, const char *font_name,
-                      double font_size)
+lucidosd_result_t lucidosd_set_font(lucidosd_t *osd, const char *font_name,
+                                    double font_size)
 {
     int ret = lucidosd_check_font(osd, font_name, font_size);
     if (ret) {
@@ -615,7 +617,7 @@ int lucidosd_set_font(lucidosd_t *osd, const char *font_name,
                              (LPARAM)&req);
 }
 
-int lucidosd_set_offset(lucidosd_t *osd, int x, int y)
+lucidosd_result_t lucidosd_set_offset(lucidosd_t *osd, int x, int y)
 {
     int ret = lucidosd_check(osd, x < 0 || y < 0);
     return ret ? ret
@@ -623,7 +625,7 @@ int lucidosd_set_offset(lucidosd_t *osd, int x, int y)
                                    (WPARAM)x, (LPARAM)y);
 }
 
-int lucidosd_set_monitor(lucidosd_t *osd, int monitor)
+lucidosd_result_t lucidosd_set_monitor(lucidosd_t *osd, int monitor)
 {
     int ret = lucidosd_check(osd, monitor < LUCIDOSD_MONITOR_POINTER);
     return ret ? ret
@@ -633,13 +635,13 @@ int lucidosd_set_monitor(lucidosd_t *osd, int monitor)
 
 int lucidosd_monitor_count(lucidosd_t *osd)
 {
-    return osd ? GetSystemMetrics(SM_CMONITORS) : -1;
+    return osd ? GetSystemMetrics(SM_CMONITORS) : LUCIDOSD_ERROR_NULL_OSD;
 }
 
-int lucidosd_destroy(lucidosd_t *osd)
+lucidosd_result_t lucidosd_destroy(lucidosd_t *osd)
 {
     if (!osd) {
-        return -1;
+        return LUCIDOSD_ERROR_NULL_OSD;
     }
     PostMessageW(osd->hwnd, WM_LUCIDOSD_QUIT, 0, 0);
     WaitForSingleObject(osd->thread, INFINITE);

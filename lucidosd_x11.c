@@ -284,7 +284,7 @@ static int set_color(struct lucidosd_impl *osd, uint32_t color)
         XftColor text_color;
         if (!XftColorAllocValue(osd->dpy, osd->visual, osd->colormap, &rc,
                                 &text_color)) {
-            return -4;
+            return LUCIDOSD_ERROR_SYSTEM;
         }
         if (osd->text_color_set) {
             XftColorFree(osd->dpy, osd->visual, osd->colormap,
@@ -323,7 +323,7 @@ static int set_font(struct lucidosd_impl *osd, const char *font_name,
     XftFont *font = open_font(osd->dpy, osd->screen, font_name,
                               font_size * osd->scale, osd->argb);
     if (!font) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
     if (osd->font) {
         XftFontClose(osd->dpy, osd->font);
@@ -380,13 +380,13 @@ static int create(struct lucidosd_impl **result, uint32_t color,
 {
     struct lucidosd_impl *osd = calloc(1, sizeof(*osd));
     if (!osd) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
 
     osd->dpy = XOpenDisplay(NULL);
     if (!osd->dpy) {
         destroy(osd);
-        return -4; // No X display
+        return LUCIDOSD_ERROR_SYSTEM; // No X display
     }
     osd->screen = DefaultScreen(osd->dpy);
 
@@ -394,7 +394,7 @@ static int create(struct lucidosd_impl **result, uint32_t color,
     if (!XShapeQueryExtension(osd->dpy, &shape_event, &shape_error) ||
         !XShapeQueryVersion(osd->dpy, &shape_major, &shape_minor)) {
         destroy(osd);
-        return -4; // Shape extension is required
+        return LUCIDOSD_ERROR_SYSTEM; // Shape extension is required
     }
 
     Window root = RootWindow(osd->dpy, osd->screen);
@@ -404,7 +404,7 @@ static int create(struct lucidosd_impl **result, uint32_t color,
     osd->padding = (int)(LUCIDOSD_PADDING * osd->scale + 0.5);
     if (set_font(osd, font_name, font_size) != 0) {
         destroy(osd);
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
 
     XSetWindowAttributes attrs;
@@ -434,7 +434,7 @@ static int create(struct lucidosd_impl **result, uint32_t color,
     }
     if (!osd->win || set_color(osd, color) != 0) {
         destroy(osd);
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
 
     XStoreName(osd->dpy, osd->win, "LucidOSD");

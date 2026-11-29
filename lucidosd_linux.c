@@ -150,24 +150,25 @@ static int create_backend(struct lucidosd *osd, uint32_t color,
         osd->backend = &lucidosd_wayland;
         int ret =
             osd->backend->create(&osd->impl, color, font_name, font_size);
-        // -6: no usable Wayland display or no layer-shell, so fall back to
+        // No usable Wayland display or no layer-shell, so fall back to
         // X11 (XWayland)
-        if (ret != -6 || force_wayland) {
-            return ret == -6 ? -4 : ret;
+        if (ret != LUCIDOSD_BACKEND_UNAVAILABLE || force_wayland) {
+            return ret == LUCIDOSD_BACKEND_UNAVAILABLE ? LUCIDOSD_ERROR_SYSTEM
+                                                       : ret;
         }
     }
 #else
     (void)force_x11;
     if (force_wayland) {
-        return -4; // Built without Wayland support
+        return LUCIDOSD_ERROR_SYSTEM; // Built without Wayland support
     }
 #endif
     osd->backend = &lucidosd_x11;
     return osd->backend->create(&osd->impl, color, font_name, font_size);
 }
 
-int lucidosd_create(lucidosd_t **result, uint32_t color,
-                    const char *font_name, double font_size)
+lucidosd_result_t lucidosd_create(lucidosd_t **result, uint32_t color,
+                                  const char *font_name, double font_size)
 {
     int ret = lucidosd_check_font(result, font_name, font_size);
     if (result) {
@@ -179,7 +180,7 @@ int lucidosd_create(lucidosd_t **result, uint32_t color,
 
     struct lucidosd *osd = calloc(1, sizeof(*osd));
     if (!osd) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
     osd->offset_x = osd->offset_y = LUCIDOSD_DEFAULT_OFFSET;
     osd->monitor = LUCIDOSD_MONITOR_PRIMARY;
@@ -191,7 +192,7 @@ int lucidosd_create(lucidosd_t **result, uint32_t color,
     pthread_condattr_destroy(&attr);
     if (!cond_ok) {
         free(osd);
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
 
     pthread_mutex_lock(&g_lock);
@@ -206,10 +207,10 @@ int lucidosd_create(lucidosd_t **result, uint32_t color,
     return 0;
 }
 
-int lucidosd_destroy(lucidosd_t *osd)
+lucidosd_result_t lucidosd_destroy(lucidosd_t *osd)
 {
     if (!osd) {
-        return -1;
+        return LUCIDOSD_ERROR_NULL_OSD;
     }
     pthread_mutex_lock(&g_lock);
     osd->quit = 1;
@@ -230,17 +231,18 @@ int lucidosd_destroy(lucidosd_t *osd)
 }
 
 // Shows message, and a bar after it unless bar is LUCIDOSD_NO_BAR
-static int show_new(lucidosd_t *osd, const char *message, double bar,
-                    lucidosd_position_t pos, int duration_ms)
+static lucidosd_result_t show_new(lucidosd_t *osd, const char *message,
+                                  double bar, lucidosd_position_t pos,
+                                  int duration_ms)
 {
     int nchar, wchar;
     if (!FcUtf8Len((const FcChar8 *)message, (int)strlen(message), &nchar,
                    &wchar)) {
-        return -3; // Not valid UTF-8
+        return LUCIDOSD_ERROR_INVALID_UTF8; // Not valid UTF-8
     }
     char *copy = strdup(message);
     if (!copy) {
-        return -4;
+        return LUCIDOSD_ERROR_SYSTEM;
     }
 
     pthread_mutex_lock(&g_lock);
@@ -254,7 +256,7 @@ static int show_new(lucidosd_t *osd, const char *message, double bar,
         osd->visible = 1;
         if (!set_timeout(osd, duration_ms)) {
             hide(osd);
-            ret = -4;
+            ret = LUCIDOSD_ERROR_SYSTEM;
         }
     }
     pthread_mutex_unlock(&g_lock);
@@ -262,33 +264,34 @@ static int show_new(lucidosd_t *osd, const char *message, double bar,
     return ret;
 }
 
-int lucidosd_text(lucidosd_t *osd, const char *message,
-                  lucidosd_position_t pos, int duration_ms)
+lucidosd_result_t lucidosd_text(lucidosd_t *osd, const char *message,
+                                lucidosd_position_t pos, int duration_ms)
 {
     int ret = lucidosd_check(osd, !message);
     return ret ? ret
                : show_new(osd, message, LUCIDOSD_NO_BAR, pos, duration_ms);
 }
 
-int lucidosd_bar(lucidosd_t *osd, const char *label, double value,
-                 lucidosd_position_t pos, int duration_ms)
+lucidosd_result_t lucidosd_bar(lucidosd_t *osd, const char *label,
+                               double value, lucidosd_position_t pos,
+                               int duration_ms)
 {
     return osd ? show_new(osd, label ? label : "", lucidosd_bar_value(value),
                           pos, duration_ms)
-               : -1;
+               : LUCIDOSD_ERROR_NULL_OSD;
 }
 
-int lucidosd_set_color(lucidosd_t *osd, uint32_t color)
+lucidosd_result_t lucidosd_set_color(lucidosd_t *osd, uint32_t color)
 {
     if (!osd) {
-        return -1;
+        return LUCIDOSD_ERROR_NULL_OSD;
     }
     pthread_mutex_lock(&g_lock);
     return redraw_and_unlock(osd, osd->backend->set_color(osd->impl, color));
 }
 
-int lucidosd_set_font(lucidosd_t *osd, const char *font_name,
-                      double font_size)
+lucidosd_result_t lucidosd_set_font(lucidosd_t *osd, const char *font_name,
+                                    double font_size)
 {
     int ret = lucidosd_check_font(osd, font_name, font_size);
     if (ret) {
@@ -299,7 +302,7 @@ int lucidosd_set_font(lucidosd_t *osd, const char *font_name,
         osd, osd->backend->set_font(osd->impl, font_name, font_size));
 }
 
-int lucidosd_set_offset(lucidosd_t *osd, int x, int y)
+lucidosd_result_t lucidosd_set_offset(lucidosd_t *osd, int x, int y)
 {
     int ret = lucidosd_check(osd, x < 0 || y < 0);
     if (ret) {
@@ -311,7 +314,7 @@ int lucidosd_set_offset(lucidosd_t *osd, int x, int y)
     return redraw_and_unlock(osd, 0);
 }
 
-int lucidosd_set_monitor(lucidosd_t *osd, int monitor)
+lucidosd_result_t lucidosd_set_monitor(lucidosd_t *osd, int monitor)
 {
     int ret = lucidosd_check(osd, monitor < LUCIDOSD_MONITOR_POINTER);
     if (ret) {
@@ -325,7 +328,7 @@ int lucidosd_set_monitor(lucidosd_t *osd, int monitor)
 int lucidosd_monitor_count(lucidosd_t *osd)
 {
     if (!osd) {
-        return -1;
+        return LUCIDOSD_ERROR_NULL_OSD;
     }
     pthread_mutex_lock(&g_lock);
     int ret = osd->backend->monitor_count(osd->impl);

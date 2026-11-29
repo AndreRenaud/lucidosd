@@ -1,16 +1,12 @@
 // LucidOSD: on-screen display text for macOS, Windows, X11 and Wayland.
 //
-// Return values: 0 on success, or
-//   -1  osd is NULL
-//   -2  font_name or message is NULL, or an offset or monitor is invalid
-//   -3  font_size is 0 or less, or message is not valid UTF-8
-//   -4  the display, window, font or drawing failed
-//   -5  macOS: create or destroy off the main thread (see below)
+// Return values: see lucidosd_result_t.
 //
 // Threads: all functions may be called from any thread, for any OSD; calls
 // for one OSD run one at a time. On macOS, AppKit runs only on the main
 // thread: lucidosd_create() and lucidosd_destroy() called on another thread
-// need the application's event loop ([NSApp run]), or they return -5. The
+// need the application's event loop ([NSApp run]), or they return
+// LUCIDOSD_ERROR_NOT_MAIN_THREAD. The
 // other functions queue the change to the main thread and return at once.
 // A display timeout removes the text on time, even when the main thread is
 // busy.
@@ -36,6 +32,21 @@ typedef enum {
     OSD_BOTTOM_RIGHT
 } lucidosd_position_t;
 
+// The result of a function: LUCIDOSD_OK (0), or an error (below 0)
+typedef enum {
+    LUCIDOSD_OK = 0,
+    LUCIDOSD_ERROR_NULL_OSD = -1, // The OSD is NULL
+    // An argument is NULL or out of range: e.g. a font name or message is
+    // NULL, a font size is 0 or less, an offset is less than 0
+    LUCIDOSD_ERROR_INVALID_ARGUMENT = -2,
+    LUCIDOSD_ERROR_INVALID_UTF8 = -3, // The message or label is not UTF-8
+    // The display, window, font, drawing or memory allocation failed
+    LUCIDOSD_ERROR_SYSTEM = -4,
+    // macOS: lucidosd_create() or lucidosd_destroy() on a thread other than
+    // the main thread, without the application's event loop (see above)
+    LUCIDOSD_ERROR_NOT_MAIN_THREAD = -5,
+} lucidosd_result_t;
+
 // An OSD: one window of text. An application can have more than one.
 typedef struct lucidosd lucidosd_t;
 
@@ -50,14 +61,14 @@ typedef struct lucidosd lucidosd_t;
 // @param font_name The name of the font to use (e.g., "Monaco").
 // @param font_size The size of the font in logical pixels (points on
 // macOS), scaled automatically for HiDPI screens.
-// @return 0 on success, negative value on error.
-int lucidosd_create(lucidosd_t **osd, uint32_t color, const char *font_name,
-                    double font_size);
+// @return LUCIDOSD_OK, or an error.
+lucidosd_result_t lucidosd_create(lucidosd_t **osd, uint32_t color,
+                                  const char *font_name, double font_size);
 
 // lucidosd_destroy removes the OSD from the screen and releases its
 // resources. The OSD must not be used after this call.
-// @return 0 on success, negative value on error.
-int lucidosd_destroy(lucidosd_t *osd);
+// @return LUCIDOSD_OK, or an error.
+lucidosd_result_t lucidosd_destroy(lucidosd_t *osd);
 
 // lucidosd_text displays a message on the screen at the specified position.
 // The message replaces the current text. Use '\n' for more than one line.
@@ -66,28 +77,28 @@ int lucidosd_destroy(lucidosd_t *osd);
 // @param pos The position on the screen where the message will be displayed.
 // @param duration_ms The time in milliseconds after which the message is
 // removed from the screen, or 0 to show it until it is replaced.
-// @return 0 on success, negative value on error.
-int lucidosd_text(lucidosd_t *osd, const char *message,
-                  lucidosd_position_t pos, int duration_ms);
+// @return LUCIDOSD_OK, or an error.
+lucidosd_result_t lucidosd_text(lucidosd_t *osd, const char *message,
+                                lucidosd_position_t pos, int duration_ms);
 
 // lucidosd_set_color changes the color of the text (RGBA format). Text that
 // is on the screen is drawn again in the new color.
-// @return 0 on success, negative value on error.
-int lucidosd_set_color(lucidosd_t *osd, uint32_t color);
+// @return LUCIDOSD_OK, or an error.
+lucidosd_result_t lucidosd_set_color(lucidosd_t *osd, uint32_t color);
 
 // lucidosd_set_font changes the font and its size (in logical pixels). Text
 // that is on the screen is drawn again with the new font.
-// @return 0 on success, negative value on error.
-int lucidosd_set_font(lucidosd_t *osd, const char *font_name,
-                      double font_size);
+// @return LUCIDOSD_OK, or an error.
+lucidosd_result_t lucidosd_set_font(lucidosd_t *osd, const char *font_name,
+                                    double font_size);
 
 // lucidosd_set_offset changes the distance (in logical pixels) between the
 // OSD and the edges of the screen's work area: x from the left or right
 // edge, y from the top or bottom edge. A centred axis ignores its offset.
 // The default is LUCIDOSD_DEFAULT_OFFSET for both. Text that is on the
 // screen moves immediately.
-// @return 0 on success, negative value on error.
-int lucidosd_set_offset(lucidosd_t *osd, int x, int y);
+// @return LUCIDOSD_OK, or an error.
+lucidosd_result_t lucidosd_set_offset(lucidosd_t *osd, int x, int y);
 
 // Special values for lucidosd_set_monitor()
 #define LUCIDOSD_MONITOR_PRIMARY (-1) // The primary monitor (the default)
@@ -102,11 +113,11 @@ int lucidosd_set_offset(lucidosd_t *osd, int x, int y);
 // On Wayland there is no primary monitor and the pointer position is not
 // known: for both values, the compositor chooses the monitor (usually the
 // one with the focus).
-// @return 0 on success, negative value on error.
-int lucidosd_set_monitor(lucidosd_t *osd, int monitor);
+// @return LUCIDOSD_OK, or an error.
+lucidosd_result_t lucidosd_set_monitor(lucidosd_t *osd, int monitor);
 
-// lucidosd_monitor_count returns the number of monitors, or a negative
-// value on error.
+// lucidosd_monitor_count returns the number of monitors, or an error (a
+// lucidosd_result_t, below 0).
 int lucidosd_monitor_count(lucidosd_t *osd);
 
 // lucidosd_bar displays a bar (e.g. a volume level), with an optional label
@@ -119,9 +130,10 @@ int lucidosd_monitor_count(lucidosd_t *osd);
 // clamped).
 // @param pos The position on the screen where the bar will be displayed.
 // @param duration_ms As for lucidosd_text().
-// @return 0 on success, negative value on error.
-int lucidosd_bar(lucidosd_t *osd, const char *label, double value,
-                 lucidosd_position_t pos, int duration_ms);
+// @return LUCIDOSD_OK, or an error.
+lucidosd_result_t lucidosd_bar(lucidosd_t *osd, const char *label,
+                               double value, lucidosd_position_t pos,
+                               int duration_ms);
 
 #ifdef __cplusplus
 }
